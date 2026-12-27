@@ -145,4 +145,81 @@ void main() {
     expect(YtmLibraryClient.matchesCloudIndex(filenameFallback, index), isTrue);
     expect(YtmLibraryClient.matchesCloudIndex(differentArtist, index), isFalse);
   });
+
+  test('parses multi-tab FEmusic_library_privately_owned_tracks where tabs[0] is empty', () {
+    final fakeResponse = <String, Object?>{
+      'contents': {
+        'singleColumnBrowseResultsRenderer': {
+          'tabs': [
+            {
+              'tabRenderer': {'title': 'YouTube Music', 'selected': false}
+            },
+            {
+              'tabRenderer': {
+                'title': 'Uploads',
+                'selected': true,
+                'content': {
+                  'sectionListRenderer': {
+                    'contents': [
+                      {
+                        'itemSectionRenderer': {
+                          'contents': [
+                            {
+                              'musicShelfRenderer': {
+                                'contents': [
+                                  {
+                                    'musicResponsiveListItemRenderer': {
+                                      'playlistItemData': {'videoId': 'vid_abc'},
+                                      'flexColumns': [
+                                        {
+                                          'musicResponsiveListItemFlexColumnRenderer': {
+                                            'text': {
+                                              'runs': [
+                                                {'text': 'My Uploaded Track'}
+                                              ]
+                                            }
+                                          }
+                                        },
+                                        {
+                                          'musicResponsiveListItemFlexColumnRenderer': {
+                                            'text': {
+                                              'runs': [
+                                                {'text': 'Indie Artist'}
+                                              ]
+                                            }
+                                          }
+                                        },
+                                      ],
+                                    }
+                                  },
+                                  {
+                                    'continuationItemRenderer': {
+                                      'continuationEndpoint': {
+                                        'continuationCommand': {'token': 'NEXT_PAGE_TOKEN'}
+                                      }
+                                    }
+                                  },
+                                ]
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+          ]
+        }
+      }
+    };
+
+    final parsed = YtmLibraryClient.parseShelfResponse(fakeResponse);
+    expect(parsed.tracks.length, 1);
+    expect(parsed.tracks.single.videoId, 'vid_abc');
+    expect(parsed.tracks.single.title, 'My Uploaded Track');
+    expect(parsed.tracks.single.artist, 'Indie Artist');
+    expect(parsed.continuation, 'NEXT_PAGE_TOKEN');
+  });
 }

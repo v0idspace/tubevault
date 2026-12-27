@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:audio_metadata_reader/audio_metadata_reader.dart';
 import 'package:flutter/services.dart';
@@ -264,6 +265,7 @@ class UploadQueueState {
     this.isScanningCloud = false,
     this.autoConvertToM4a = true,
     this.skipCloudDuplicates = true,
+    this.concurrency = 4,
     this.statusMessage = '',
     this.activeIndex = -1,
     this.batchProcessed = 0,
@@ -277,6 +279,7 @@ class UploadQueueState {
   final bool isScanningCloud;
   final bool autoConvertToM4a;
   final bool skipCloudDuplicates;
+  final int concurrency;
   final String statusMessage;
   final int activeIndex;
   final int batchProcessed;
@@ -296,6 +299,7 @@ class UploadQueueState {
     bool? isScanningCloud,
     bool? autoConvertToM4a,
     bool? skipCloudDuplicates,
+    int? concurrency,
     String? statusMessage,
     int? activeIndex,
     int? batchProcessed,
@@ -309,6 +313,7 @@ class UploadQueueState {
         isScanningCloud: isScanningCloud ?? this.isScanningCloud,
         autoConvertToM4a: autoConvertToM4a ?? this.autoConvertToM4a,
         skipCloudDuplicates: skipCloudDuplicates ?? this.skipCloudDuplicates,
+        concurrency: concurrency ?? this.concurrency,
         statusMessage: statusMessage ?? this.statusMessage,
         activeIndex: activeIndex ?? this.activeIndex,
         batchProcessed: batchProcessed ?? this.batchProcessed,
@@ -316,6 +321,30 @@ class UploadQueueState {
         cloudMatchedCount: cloudMatchedCount ?? this.cloudMatchedCount,
         cloudTotalCount: cloudTotalCount ?? this.cloudTotalCount,
       );
+}
+
+class _SimpleSemaphore {
+  _SimpleSemaphore(this._permits);
+  int _permits;
+  final _waiters = <Completer<void>>[];
+
+  Future<void> acquire() async {
+    if (_permits > 0) {
+      _permits--;
+      return;
+    }
+    final c = Completer<void>();
+    _waiters.add(c);
+    return c.future;
+  }
+
+  void release() {
+    if (_waiters.isNotEmpty) {
+      _waiters.removeAt(0).complete();
+    } else {
+      _permits++;
+    }
+  }
 }
 
 class UploadQueueController extends Notifier<UploadQueueState> {
@@ -354,6 +383,11 @@ class UploadQueueController extends Notifier<UploadQueueState> {
       return item;
     }).toList();
     state = state.copyWith(items: updated, autoConvertToM4a: enabled);
+  }
+
+  void setConcurrency(int count) {
+    final clamped = count.clamp(1, 8);
+    state = state.copyWith(concurrency: clamped);
   }
 
   void setSkipCloudDuplicates(bool enabled) {
@@ -645,13 +679,18 @@ class UploadQueueController extends Notifier<UploadQueueState> {
 
     await _setWakeLock(true);
     var processed = 0;
+    var nextCursor = 0;
+    var authExpired = false;
+    final workers = state.concurrency.clamp(1, 8);
+    // Cap hardware MediaCodec transcoding at 2 simultaneous slots to avoid CodecException on phones.
+    final convertGate = _SimpleSemaphore(2);
 
     state = state.copyWith(
       isRunning: true,
       batchProcessed: 0,
       batchTotal: initialTotal,
       activeIndex: -1,
-      statusMessage: 'Starting upload (0 / $initialTotal)...',
+      statusMessage: 'Starting upload (0 / $initialTotal, ${workers}x parallel)...',
     );
 
     final uploader = ref.read(ytmUploadClientProvider);
@@ -659,9 +698,11 @@ class UploadQueueController extends Notifier<UploadQueueState> {
     final scanner = ref.read(mediaScannerProvider);
     final localDb = ref.read(localDbProvider);
 
-    try {
-      for (var i = 0; i < state.items.length; i++) {
-        if (_cancelRequested) break;
+    Future<void> runWorker() async {
+      while (true) {
+        if (_cancelRequested || authExpired) return;
+        final i = nextCursor++;
+        if (i >= state.items.length) return;
 
         // Re-read live item state so toggling checkboxes DURING upload works immediately!
         final item = state.items[i];
@@ -676,12 +717,12 @@ class UploadQueueController extends Notifier<UploadQueueState> {
         File? tempStaged;
         File? tempConverted;
 
-        void updateItem(UploadItem next, {String? message}) {
+        void updateItem(UploadItem next, {String? message, bool setActive = false}) {
           final copy = [...state.items];
           if (i < copy.length) copy[i] = next;
           state = state.copyWith(
             items: copy,
-            activeIndex: i,
+            activeIndex: setActive ? i : state.activeIndex,
             batchProcessed: processed,
             statusMessage: message ?? state.statusMessage,
           );
@@ -696,7 +737,7 @@ class UploadQueueController extends Notifier<UploadQueueState> {
                 progress: 0.0,
                 errorMessage: 'Reading file from Android storage...',
               ),
-              message: 'Staging (${processed + 1} / $initialTotal): ${item.displayTitle}',
+              setActive: true,
             );
             final stagedPath = await scanner.copyUriToTemp(item.path, item.fileName);
             tempStaged = File(stagedPath);
@@ -723,7 +764,7 @@ class UploadQueueController extends Notifier<UploadQueueState> {
                 selected: false,
                 errorMessage: 'Already uploaded (matched SHA-256).',
               ),
-              message: 'Skipped duplicate ($processed / $initialTotal): ${item.displayTitle}',
+              message: 'Processed $processed / $initialTotal (${workers}x parallel)',
             );
             continue;
           }
@@ -742,38 +783,44 @@ class UploadQueueController extends Notifier<UploadQueueState> {
               continue;
             }
 
-            updateItem(
-              item.copyWith(
-                sha256: sha,
-                status: UploadStatus.converting,
-                progress: 0.0,
-                errorMessage: 'Transcoding to 320 kbps M4A...',
-              ),
-              message: 'Converting (${processed + 1} / $initialTotal): ${item.displayTitle}',
-            );
-
-            AudioMetadata? sourceMeta;
+            await convertGate.acquire();
             try {
-              sourceMeta = readMetadata(sourceFile, getImage: true);
-            } catch (_) {}
+              updateItem(
+                item.copyWith(
+                  sha256: sha,
+                  status: UploadStatus.converting,
+                  progress: 0.0,
+                  errorMessage: 'Transcoding to 320 kbps M4A...',
+                ),
+                message: 'Converting ${item.displayTitle} ($processed / $initialTotal)',
+                setActive: true,
+              );
 
-            tempConverted = await converter.convertToM4a(inputFile: sourceFile);
-            uploadFile = tempConverted;
+              AudioMetadata? sourceMeta;
+              try {
+                sourceMeta = readMetadata(sourceFile, getImage: true);
+              } catch (_) {}
 
-            try {
-              final tTitle = sourceMeta?.title ?? item.title;
-              final tArtist = sourceMeta?.artist ?? item.artist;
-              final tAlbum = sourceMeta?.album ?? item.album;
-              final pics = sourceMeta?.pictures ?? const [];
-              if (tTitle.isNotEmpty || tArtist.isNotEmpty || tAlbum.isNotEmpty || pics.isNotEmpty) {
-                updateMetadata(uploadFile, (m) {
-                  if (tTitle.isNotEmpty) m.setTitle(tTitle);
-                  if (tArtist.isNotEmpty) m.setArtist(tArtist);
-                  if (tAlbum.isNotEmpty) m.setAlbum(tAlbum);
-                  if (pics.isNotEmpty) m.setPictures(pics);
-                });
-              }
-            } catch (_) {}
+              tempConverted = await converter.convertToM4a(inputFile: sourceFile);
+              uploadFile = tempConverted;
+
+              try {
+                final tTitle = sourceMeta?.title ?? item.title;
+                final tArtist = sourceMeta?.artist ?? item.artist;
+                final tAlbum = sourceMeta?.album ?? item.album;
+                final pics = sourceMeta?.pictures ?? const [];
+                if (tTitle.isNotEmpty || tArtist.isNotEmpty || tAlbum.isNotEmpty || pics.isNotEmpty) {
+                  updateMetadata(uploadFile, (m) {
+                    if (tTitle.isNotEmpty) m.setTitle(tTitle);
+                    if (tArtist.isNotEmpty) m.setArtist(tArtist);
+                    if (tAlbum.isNotEmpty) m.setAlbum(tAlbum);
+                    if (pics.isNotEmpty) m.setPictures(pics);
+                  });
+                }
+              } catch (_) {}
+            } finally {
+              convertGate.release();
+            }
           }
 
           updateItem(
@@ -783,18 +830,15 @@ class UploadQueueController extends Notifier<UploadQueueState> {
               progress: 0.0,
               errorMessage: tempConverted != null ? 'Uploading converted 320k M4A...' : '',
             ),
-            message: 'Uploading (${processed + 1} / $initialTotal): ${item.displayTitle}',
+            message: 'Uploading $processed / $initialTotal (${workers}x parallel)',
+            setActive: true,
           );
 
           final result = await uploader.uploadSong(
             file: uploadFile,
             auth: auth,
             onProgress: (progress) {
-              updateItem(
-                state.items[i].copyWith(progress: progress),
-                message:
-                    'Uploading (${processed + 1} / $initialTotal): ${item.displayTitle} (${(progress * 100).round()}%)',
-              );
+              updateItem(state.items[i].copyWith(progress: progress));
             },
           );
 
@@ -809,6 +853,7 @@ class UploadQueueController extends Notifier<UploadQueueState> {
               selected: inCloud ? false : state.items[i].selected,
               errorMessage: result.message,
             ),
+            message: 'Uploading $processed / $initialTotal (${workers}x parallel)',
           );
 
           if (inCloud) {
@@ -822,11 +867,7 @@ class UploadQueueController extends Notifier<UploadQueueState> {
           }
 
           if (result.status == UploadStatus.pausedAuth) {
-            state = state.copyWith(
-              isRunning: false,
-              batchProcessed: processed,
-              statusMessage: 'Paused ($processed / $initialTotal): browser session expired.',
-            );
+            authExpired = true;
             return;
           }
         } catch (e) {
@@ -850,15 +891,21 @@ class UploadQueueController extends Notifier<UploadQueueState> {
           }
         }
       }
+    }
+
+    try {
+      await Future.wait(List.generate(workers, (_) => runWorker()));
 
       state = state.copyWith(
         isRunning: false,
         activeIndex: -1,
         batchProcessed: processed,
         cloudMatchedCount: state.items.where((e) => e.inCloudLibrary).length,
-        statusMessage: _cancelRequested
-            ? 'Stopped at $processed / $initialTotal (${state.succeededCount} uploaded, ${state.duplicateCount} dup, ${state.failedCount} failed).'
-            : 'Done! $processed / $initialTotal (${state.succeededCount} uploaded, ${state.duplicateCount} dup, ${state.failedCount} failed).',
+        statusMessage: authExpired
+            ? 'Paused ($processed / $initialTotal): browser session expired.'
+            : _cancelRequested
+                ? 'Stopped at $processed / $initialTotal (${state.succeededCount} uploaded, ${state.duplicateCount} dup, ${state.failedCount} failed).'
+                : 'Done! $processed / $initialTotal (${state.succeededCount} uploaded, ${state.duplicateCount} dup, ${state.failedCount} failed).',
       );
       ref.invalidate(cloudLibraryProvider);
     } finally {

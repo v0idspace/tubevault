@@ -330,6 +330,21 @@ class _UploaderScreenState extends ConsumerState<UploaderScreen> {
                       ? null
                       : (v) => ref.read(uploadQueueProvider.notifier).setAutoConvert(v),
                 ),
+                PopupMenuButton<int>(
+                  tooltip: 'Parallel uploads',
+                  enabled: !queue.isRunning,
+                  onSelected: (n) => ref.read(uploadQueueProvider.notifier).setConcurrency(n),
+                  itemBuilder: (_) => [1, 2, 4, 6, 8]
+                      .map((n) => PopupMenuItem<int>(
+                            value: n,
+                            child: Text('${n}x parallel upload${n == 4 ? ' (recommended)' : ''}'),
+                          ))
+                      .toList(),
+                  child: Chip(
+                    avatar: const Icon(Icons.speed_rounded, size: 15),
+                    label: Text('${queue.concurrency}x parallel'),
+                  ),
+                ),
               ],
             ),
           ),

@@ -36,6 +36,7 @@ class YtmLibraryClient {
         headers: _headers(auth),
         body: jsonEncode({
           'browseId': 'FEmusic_library_privately_owned_tracks',
+          'continuation': ?continuation,
           'context': _context(),
         }),
       );
@@ -151,75 +152,148 @@ class YtmLibraryClient {
     };
   }
 
+  /// Exposed for unit testing against real YouTube Music multi-tab responses.
+  static ({List<CloudUploadedTrack> tracks, String? continuation}) parseShelfResponse(
+    Map<String, Object?> root,
+  ) =>
+      _parseShelfStatic(root);
+
   ({List<CloudUploadedTrack> tracks, String? continuation}) _parseShelf(
+    Map<String, Object?> root,
+  ) =>
+      _parseShelfStatic(root);
+
+  static ({List<CloudUploadedTrack> tracks, String? continuation}) _parseShelfStatic(
     Map<String, Object?> root,
   ) {
     final tracks = <CloudUploadedTrack>[];
     String? nextToken;
 
     Map<String, Object?>? shelf;
-    // Initial browse response
+    // Initial browse response: YouTube Music puts uploaded songs in tabs[1] (non-premium)
+    // or tabs[2] (premium w/ downloads) — NOT tabs[0]! Scan selected tab first, then all tabs.
     final tabs = _asList(_nav(root, [
       'contents',
       'singleColumnBrowseResultsRenderer',
       'tabs',
     ]));
-    if (tabs.isNotEmpty) {
-      final sections = _asList(_nav(tabs.first, [
+    final orderedTabs = <Object?>[
+      ...tabs.where((t) => _nav(t, ['tabRenderer', 'selected']) == true),
+      ...tabs.where((t) => _nav(t, ['tabRenderer', 'selected']) != true),
+    ];
+
+    for (final tab in orderedTabs) {
+      final sections = _asList(_nav(tab, [
         'tabRenderer',
         'content',
         'sectionListRenderer',
         'contents',
       ]));
-      for (final s in sections) {
-        final maybeShelf = _nav(s, ['musicShelfRenderer']);
-        if (maybeShelf is Map<String, Object?>) {
-          shelf = maybeShelf;
-          break;
-        }
-        final itemSections = _asList(_nav(s, ['itemSectionRenderer', 'contents']));
-        for (final inner in itemSections) {
-          final innerShelf = _nav(inner, ['musicShelfRenderer']);
-          if (innerShelf is Map<String, Object?>) {
-            shelf = innerShelf;
-            break;
+      shelf = _findMusicShelf(sections);
+      if (shelf != null) break;
+    }
+
+    // Continuation response (legacy + modern)
+    shelf ??= _nav(root, ['continuationContents', 'musicShelfContinuation'])
+        as Map<String, Object?>?;
+    if (shelf == null) {
+      final contSections = _asList(_nav(root, [
+        'continuationContents',
+        'sectionListContinuation',
+        'contents',
+      ]));
+      shelf = _findMusicShelf(contSections);
+    }
+
+    // Modern `onResponseReceivedActions` continuation format
+    if (shelf == null) {
+      final actions = _asList(root['onResponseReceivedActions']);
+      for (final action in actions) {
+        final items = _asList(_nav(action, ['appendContinuationItemsAction', 'continuationItems']));
+        if (items.isNotEmpty) {
+          for (final entry in items) {
+            final item = _nav(entry, ['musicResponsiveListItemRenderer']);
+            if (item is Map<String, Object?>) {
+              final track = _parseUploadedItemStatic(item);
+              if (track != null) tracks.add(track);
+            }
+            final token = _nav(entry, [
+              'continuationItemRenderer',
+              'continuationEndpoint',
+              'continuationCommand',
+              'token',
+            ]);
+            if (token is String && token.isNotEmpty) nextToken = token;
           }
+          return (tracks: tracks, continuation: nextToken);
         }
       }
     }
-
-    // Continuation response
-    shelf ??= _nav(root, ['continuationContents', 'musicShelfContinuation'])
-        as Map<String, Object?>?;
 
     if (shelf == null) return (tracks: tracks, continuation: null);
 
     final contents = _asList(shelf['contents']);
     for (final entry in contents) {
       final item = _nav(entry, ['musicResponsiveListItemRenderer']);
-      if (item is! Map<String, Object?>) continue;
-      final track = _parseUploadedItem(item);
-      if (track != null) tracks.add(track);
+      if (item is Map<String, Object?>) {
+        final track = _parseUploadedItemStatic(item);
+        if (track != null) tracks.add(track);
+      }
+      final modernToken = _nav(entry, [
+        'continuationItemRenderer',
+        'continuationEndpoint',
+        'continuationCommand',
+        'token',
+      ]);
+      if (modernToken is String && modernToken.isNotEmpty) {
+        nextToken = modernToken;
+      }
     }
 
-    final continuations = _asList(shelf['continuations']);
-    if (continuations.isNotEmpty) {
-      final token = _nav(continuations.first, ['nextContinuationData', 'continuation']);
-      if (token is String && token.isNotEmpty) {
-        nextToken = token;
+    if (nextToken == null) {
+      final continuations = _asList(shelf['continuations']);
+      if (continuations.isNotEmpty) {
+        final token = _nav(continuations.first, ['nextContinuationData', 'continuation']);
+        if (token is String && token.isNotEmpty) {
+          nextToken = token;
+        }
       }
     }
 
     return (tracks: tracks, continuation: nextToken);
   }
 
-  CloudUploadedTrack? _parseUploadedItem(Map<String, Object?> data) {
-    final menuItems = _asList(_nav(data, ['menu', 'menuRenderer', 'items']));
-    if (menuItems.isEmpty) return null;
+  static Map<String, Object?>? _findMusicShelf(List<Object?> sections) {
+    for (final s in sections) {
+      final direct = _nav(s, ['musicShelfRenderer']);
+      if (direct is Map<String, Object?>) return direct;
+      final itemSections = _asList(_nav(s, ['itemSectionRenderer', 'contents']));
+      for (final inner in itemSections) {
+        final nested = _nav(inner, ['musicShelfRenderer']);
+        if (nested is Map<String, Object?>) return nested;
+      }
+    }
+    return null;
+  }
 
+  static CloudUploadedTrack? _parseUploadedItemStatic(Map<String, Object?> data) {
     var entityId = '';
-    var videoId = '';
+    var videoId = (_nav(data, ['playlistItemData', 'videoId']) as String?) ?? '';
 
+    final overlayVid = _nav(data, [
+      'overlay',
+      'musicItemThumbnailOverlayRenderer',
+      'content',
+      'musicPlayButtonRenderer',
+      'playNavigationEndpoint',
+      'watchEndpoint',
+      'videoId',
+    ]);
+    if (videoId.isEmpty && overlayVid is String && overlayVid.isNotEmpty) {
+      videoId = overlayVid;
+    }
+
+    final menuItems = _asList(_nav(data, ['menu', 'menuRenderer', 'items']));
     for (final mi in menuItems) {
       final del = _nav(mi, [
         'menuNavigationItemRenderer',
@@ -246,8 +320,18 @@ class YtmLibraryClient {
       if (qVid is String && qVid.isNotEmpty && videoId.isEmpty) {
         videoId = qVid;
       }
+      final navVid = _nav(mi, [
+        'menuNavigationItemRenderer',
+        'navigationEndpoint',
+        'watchEndpoint',
+        'videoId',
+      ]);
+      if (navVid is String && navVid.isNotEmpty && videoId.isEmpty) {
+        videoId = navVid;
+      }
     }
 
+    // Skip "Shuffle all" / non-track rows that have neither an entityId nor a videoId.
     if (entityId.isEmpty && videoId.isEmpty) return null;
 
     final flexCols = _asList(data['flexColumns']);
