@@ -5,6 +5,7 @@ import 'package:http/testing.dart';
 import 'package:path/path.dart' as p;
 import 'package:tubevault/core/models/models.dart';
 import 'package:tubevault/features/uploader/audio_converter.dart';
+import 'package:tubevault/features/uploader/ytm_library_client.dart';
 import 'package:tubevault/features/uploader/ytm_upload_client.dart';
 
 void main() {
@@ -102,5 +103,46 @@ void main() {
     expect(AudioConverterService.isConvertibleFile('voice.opus'), isTrue);
     expect(AudioConverterService.isConvertibleFile('song.mp3'), isFalse);
     expect(AudioConverterService.isConvertibleFile('song.m4a'), isFalse);
+  });
+
+  test('matches local upload items against YouTube Music cloud library index', () {
+    final index = YtmLibraryClient.buildMatchIndex(const [
+      CloudUploadedTrack(
+        entityId: 'e1',
+        videoId: 'v1',
+        title: 'Starlight (Live)',
+        artist: 'The Band',
+      ),
+      CloudUploadedTrack(
+        entityId: 'e2',
+        videoId: 'v2',
+        title: 'Ep3_bgm_test_320k',
+        artist: '',
+      ),
+    ]);
+
+    const exact = UploadItem(
+      path: '/music/starlight.flac',
+      fileName: 'starlight.flac',
+      sizeBytes: 100,
+      title: 'starlight live!',
+      artist: 'The Band',
+    );
+    const filenameFallback = UploadItem(
+      path: '/music/Ep3_bgm_test_320k.m4a',
+      fileName: 'Ep3_bgm_test_320k.m4a',
+      sizeBytes: 100,
+    );
+    const differentArtist = UploadItem(
+      path: '/music/starlight_cover.mp3',
+      fileName: 'starlight_cover.mp3',
+      sizeBytes: 100,
+      title: 'Starlight (Live)',
+      artist: 'Another Artist',
+    );
+
+    expect(YtmLibraryClient.matchesCloudIndex(exact, index), isTrue);
+    expect(YtmLibraryClient.matchesCloudIndex(filenameFallback, index), isTrue);
+    expect(YtmLibraryClient.matchesCloudIndex(differentArtist, index), isFalse);
   });
 }

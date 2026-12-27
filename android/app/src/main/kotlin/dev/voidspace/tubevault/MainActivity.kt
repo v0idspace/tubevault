@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.view.WindowManager
 import android.webkit.CookieManager
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -19,6 +20,7 @@ class MainActivity : FlutterActivity() {
     private val converterChannel = "dev.voidspace.tubevault/audio_converter"
     private val cookieChannel = "dev.voidspace.tubevault/cookies"
     private val mediaChannel = "dev.voidspace.tubevault/media_scanner"
+    private val wakelockChannel = "dev.voidspace.tubevault/wakelock"
 
     private val loginRequestCode = 9421
     private val folderPickerRequestCode = 9422
@@ -33,6 +35,25 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, wakelockChannel)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "enable" -> {
+                        runOnUiThread {
+                            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
+                        result.success(true)
+                    }
+                    "disable" -> {
+                        runOnUiThread {
+                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, cookieChannel)
             .setMethodCallHandler { call, result ->

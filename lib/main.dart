@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'app/providers.dart';
 import 'app/theme.dart';
 import 'features/archiver/downed_screen.dart';
 import 'features/archiver/playlists_screen.dart';
@@ -9,6 +11,7 @@ import 'features/uploader/uploader_screen.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  unawaited(cleanupOrphanedTempFiles());
   runApp(const ProviderScope(child: TubeVaultApp()));
 }
 

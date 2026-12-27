@@ -398,6 +398,8 @@ class UploadItem {
     this.progress = 0.0,
     this.status = UploadStatus.queued,
     this.errorMessage = '',
+    this.selected = true,
+    this.inCloudLibrary = false,
   });
 
   final String path;
@@ -410,6 +412,8 @@ class UploadItem {
   final double progress;
   final UploadStatus status;
   final String errorMessage;
+  final bool selected;
+  final bool inCloudLibrary;
 
   String get displayTitle => title.isNotEmpty ? title : fileName;
 
@@ -421,6 +425,8 @@ class UploadItem {
     double? progress,
     UploadStatus? status,
     String? errorMessage,
+    bool? selected,
+    bool? inCloudLibrary,
   }) =>
       UploadItem(
         path: path,
@@ -433,6 +439,8 @@ class UploadItem {
         progress: progress ?? this.progress,
         status: status ?? this.status,
         errorMessage: errorMessage ?? this.errorMessage,
+        selected: selected ?? this.selected,
+        inCloudLibrary: inCloudLibrary ?? this.inCloudLibrary,
       );
 }
 

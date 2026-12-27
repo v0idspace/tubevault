@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../app/providers.dart';
@@ -9,12 +10,32 @@ import '../../core/utils/formatters.dart';
 import 'audio_converter.dart';
 import 'ytm_upload_client.dart';
 
-class UploaderScreen extends ConsumerWidget {
+class UploaderScreen extends ConsumerStatefulWidget {
   const UploaderScreen({super.key, required this.onOpenAccounts});
 
   final VoidCallback onOpenAccounts;
 
-  Future<void> _pickFiles(WidgetRef ref) async {
+  @override
+  ConsumerState<UploaderScreen> createState() => _UploaderScreenState();
+}
+
+class _UploaderScreenState extends ConsumerState<UploaderScreen> {
+  final _scrollController = ScrollController();
+  final _searchController = TextEditingController();
+  static const double _estimatedItemHeight = 82.0;
+
+  bool _followActive = true;
+  bool _hideCompleted = false;
+  int _lastFollowedIndex = -1;
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickFiles() async {
     final allowed = <String>{
       ...YtmUploadClient.supportedExtensions,
       ...AudioConverterService.convertibleExtensions,
@@ -30,14 +51,14 @@ class UploaderScreen extends ConsumerWidget {
     }
   }
 
-  Future<void> _pickFolder(BuildContext context, WidgetRef ref) async {
+  Future<void> _pickFolder() async {
     if (Platform.isAndroid) {
       try {
         final discovered = await ref.read(mediaScannerProvider).pickAndScanFolder();
         if (discovered == null) return;
         await ref.read(uploadQueueProvider.notifier).addDiscoveredItems(discovered);
       } catch (e) {
-        if (context.mounted) {
+        if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text('Folder scan failed: $e')),
           );
@@ -55,12 +76,12 @@ class UploaderScreen extends ConsumerWidget {
     }
   }
 
-  Future<void> _scanMusicLibrary(BuildContext context, WidgetRef ref) async {
+  Future<void> _scanMusicLibrary() async {
     try {
       final discovered = await ref.read(mediaScannerProvider).scanMediaLibrary();
       await ref.read(uploadQueueProvider.notifier).addDiscoveredItems(discovered);
     } catch (e) {
-      if (context.mounted) {
+      if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Library scan failed: $e')),
         );
@@ -68,17 +89,67 @@ class UploaderScreen extends ConsumerWidget {
     }
   }
 
+  void _scrollToListPosition(int visibleIdx) {
+    if (!_scrollController.hasClients || visibleIdx < 0) return;
+    final target = (visibleIdx * _estimatedItemHeight - 100)
+        .clamp(0.0, _scrollController.position.maxScrollExtent);
+    _scrollController.animateTo(
+      target,
+      duration: const Duration(milliseconds: 300),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final queue = ref.watch(uploadQueueProvider);
     final account = ref.watch(accountProvider).value;
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
+    final query = _searchController.text.trim().toLowerCase();
+
+    final visibleIndices = <int>[];
+    for (var i = 0; i < queue.items.length; i++) {
+      final item = queue.items[i];
+      if (_hideCompleted &&
+          (item.status == UploadStatus.succeeded ||
+              item.status == UploadStatus.skippedDuplicate ||
+              (item.inCloudLibrary && !item.selected))) {
+        continue;
+      }
+      if (query.isNotEmpty) {
+        final hay = '${item.displayTitle} ${item.artist} ${item.album} ${item.fileName}'.toLowerCase();
+        if (!hay.contains(query)) continue;
+      }
+      visibleIndices.add(i);
+    }
+
+    // Smart auto-follow: jump to active song ONLY when a NEW song starts AND user isn't browsing.
+    if (queue.isRunning &&
+        _followActive &&
+        queue.activeIndex >= 0 &&
+        queue.activeIndex != _lastFollowedIndex) {
+      final visiblePos = visibleIndices.indexOf(queue.activeIndex);
+      if (visiblePos >= 0) {
+        _lastFollowedIndex = queue.activeIndex;
+        WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToListPosition(visiblePos));
+      }
+    }
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('YT Music Uploader'),
+        title: Text(
+          queue.isRunning && queue.batchTotal > 0
+              ? 'Uploading ${queue.batchProcessed}/${queue.batchTotal}'
+              : 'YT Music Uploader',
+        ),
         actions: [
+          if (queue.failedCount > 0 && !queue.isRunning)
+            IconButton(
+              tooltip: 'Retry failed',
+              onPressed: () => ref.read(uploadQueueProvider.notifier).retryFailed(),
+              icon: const Icon(Icons.replay_rounded),
+            ),
           if (queue.items.isNotEmpty && !queue.isRunning)
             IconButton(
               tooltip: 'Clear completed',
@@ -93,6 +164,17 @@ class UploaderScreen extends ConsumerWidget {
             ),
         ],
       ),
+      floatingActionButton: queue.isRunning && !_followActive && queue.activeIndex >= 0
+          ? FloatingActionButton.extended(
+              onPressed: () {
+                setState(() => _followActive = true);
+                final visiblePos = visibleIndices.indexOf(queue.activeIndex);
+                if (visiblePos >= 0) _scrollToListPosition(visiblePos);
+              },
+              icon: const Icon(Icons.my_location_rounded),
+              label: const Text('Follow Current'),
+            )
+          : null,
       body: Column(
         children: [
           if (!(account?.isYtmConnected ?? false))
@@ -100,57 +182,149 @@ class UploaderScreen extends ConsumerWidget {
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
               child: Card(
                 child: ListTile(
-                  leading: const Icon(Icons.cookie_outlined, color: TubeVaultTheme.warnAmber),
-                  title: const Text('Connect YouTube Music browser session'),
-                  subtitle: const Text(
-                    'Google OAuth does not support music uploads — paste browser headers or cURL once.',
-                  ),
+                  leading: Icon(Icons.cookie_outlined, color: TubeVaultTheme.statusWarnColor(context)),
+                  title: const Text('Connect YouTube Music session'),
+                  subtitle: const Text('One-time in-app login in Accounts.'),
                   trailing: FilledButton.tonal(
-                    onPressed: onOpenAccounts,
+                    onPressed: widget.onOpenAccounts,
                     child: const Text('Connect'),
                   ),
                 ),
               ),
             ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
-            child: Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              children: [
-                OutlinedButton.icon(
-                  onPressed: queue.isRunning ? null : () => _pickFiles(ref),
-                  icon: const Icon(Icons.audio_file_outlined),
-                  label: const Text('Add Audio Files'),
-                ),
-                OutlinedButton.icon(
-                  onPressed: queue.isRunning ? null : () => _pickFolder(context, ref),
-                  icon: const Icon(Icons.folder_open_rounded),
-                  label: const Text('Scan Folder'),
-                ),
-                if (Platform.isAndroid)
-                  OutlinedButton.icon(
-                    onPressed: queue.isRunning ? null : () => _scanMusicLibrary(context, ref),
-                    icon: const Icon(Icons.library_music_outlined),
-                    label: const Text('Scan Music Library'),
+
+          // Live batch progress bar (125 / 3500)
+          if (queue.isRunning || queue.isScanningCloud || queue.statusMessage.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+              child: Card(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              queue.statusMessage,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: text.bodySmall?.copyWith(fontWeight: FontWeight.w500),
+                            ),
+                          ),
+                          if (queue.isRunning && queue.batchTotal > 0) ...[
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: scheme.primaryContainer,
+                                borderRadius: BorderRadius.circular(99),
+                              ),
+                              child: Text(
+                                '${queue.batchProcessed} / ${queue.batchTotal}',
+                                style: text.labelSmall?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                  color: scheme.onPrimaryContainer,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      if (queue.isRunning && queue.batchTotal > 0) ...[
+                        const SizedBox(height: 6),
+                        LinearProgressIndicator(
+                          value: (queue.batchProcessed / queue.batchTotal).clamp(0.0, 1.0),
+                        ),
+                      ] else if (queue.isScanningCloud) ...[
+                        const SizedBox(height: 6),
+                        const LinearProgressIndicator(),
+                      ],
+                    ],
                   ),
+                ),
+              ),
+            ),
+
+          // Action buttons
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  if (Platform.isAndroid) ...[
+                    FilledButton.tonalIcon(
+                      onPressed: queue.isRunning ? null : _scanMusicLibrary,
+                      icon: const Icon(Icons.library_music_outlined, size: 18),
+                      label: const Text('Scan Music Library'),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  OutlinedButton.icon(
+                    onPressed: queue.isRunning ? null : _pickFolder,
+                    icon: const Icon(Icons.folder_open_rounded, size: 18),
+                    label: const Text('Scan Folder'),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton.icon(
+                    onPressed: queue.isRunning ? null : _pickFiles,
+                    icon: const Icon(Icons.audio_file_outlined, size: 18),
+                    label: const Text('Add Files'),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton.icon(
+                    onPressed: queue.isScanningCloud
+                        ? null
+                        : () => ref.read(uploadQueueProvider.notifier).scanCloudLibraryAndMatch(),
+                    icon: const Icon(Icons.cloud_sync_outlined, size: 18),
+                    label: const Text('Scan Cloud Library'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+          // Primary CTA + Toggles
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
                 if (!queue.isRunning)
                   FilledButton.icon(
-                    onPressed: queue.items.isEmpty
+                    onPressed: queue.selectedCount == 0
                         ? null
-                        : () => ref.read(uploadQueueProvider.notifier).startQueue(),
-                    icon: const Icon(Icons.cloud_upload_rounded),
-                    label: const Text('Start Upload'),
+                        : () {
+                            setState(() => _followActive = true);
+                            ref.read(uploadQueueProvider.notifier).startQueue();
+                          },
+                    icon: const Icon(Icons.cloud_upload_rounded, size: 18),
+                    label: Text(
+                      queue.selectedCount > 0
+                          ? 'Upload Selected (${queue.selectedCount})'
+                          : 'Start Upload',
+                    ),
                   )
                 else
                   FilledButton.tonalIcon(
                     onPressed: () => ref.read(uploadQueueProvider.notifier).stopAfterCurrent(),
-                    icon: const Icon(Icons.stop_circle_outlined),
+                    icon: const Icon(Icons.stop_circle_outlined, size: 18),
                     label: const Text('Stop After Current'),
                   ),
                 FilterChip(
-                  avatar: const Icon(Icons.transform_rounded, size: 16),
-                  label: const Text('Auto-convert → 320k M4A'),
+                  avatar: const Icon(Icons.cloud_done_outlined, size: 15),
+                  label: const Text('Skip in cloud'),
+                  selected: queue.skipCloudDuplicates,
+                  onSelected: (v) =>
+                      ref.read(uploadQueueProvider.notifier).setSkipCloudDuplicates(v),
+                ),
+                FilterChip(
+                  avatar: const Icon(Icons.transform_rounded, size: 15),
+                  label: const Text('Auto → 320k M4A'),
                   selected: queue.autoConvertToM4a,
                   onSelected: queue.isRunning
                       ? null
@@ -159,17 +333,65 @@ class UploaderScreen extends ConsumerWidget {
               ],
             ),
           ),
-          if (queue.statusMessage.isNotEmpty)
+
+          // Filter / Selection row when queue has items
+          if (queue.items.isNotEmpty)
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  queue.statusMessage,
-                  style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
-                ),
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _searchController,
+                      onChanged: (_) => setState(() {}),
+                      decoration: InputDecoration(
+                        hintText: 'Filter ${queue.items.length} songs...',
+                        prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(vertical: 8),
+                        suffixIcon: _searchController.text.isNotEmpty
+                            ? IconButton(
+                                icon: const Icon(Icons.clear, size: 16),
+                                onPressed: () {
+                                  _searchController.clear();
+                                  setState(() {});
+                                },
+                              )
+                            : null,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  PopupMenuButton<String>(
+                    tooltip: 'Selection actions',
+                    icon: const Icon(Icons.checklist_rounded),
+                    onSelected: (action) {
+                      final ctrl = ref.read(uploadQueueProvider.notifier);
+                      switch (action) {
+                        case 'all':
+                          ctrl.setAllSelected(true);
+                        case 'none':
+                          ctrl.setAllSelected(false);
+                        case 'new':
+                          ctrl.selectOnlyUnuploaded();
+                        case 'hide':
+                          setState(() => _hideCompleted = !_hideCompleted);
+                      }
+                    },
+                    itemBuilder: (_) => [
+                      const PopupMenuItem(value: 'new', child: Text('Select unuploaded only')),
+                      const PopupMenuItem(value: 'all', child: Text('Select all')),
+                      const PopupMenuItem(value: 'none', child: Text('Deselect all')),
+                      PopupMenuItem(
+                        value: 'hide',
+                        child: Text(_hideCompleted ? 'Show uploaded / skipped' : 'Hide uploaded / skipped'),
+                      ),
+                    ],
+                  ),
+                ],
               ),
             ),
+
           Expanded(
             child: queue.items.isEmpty
                 ? Center(
@@ -183,9 +405,9 @@ class UploaderScreen extends ConsumerWidget {
                           Text('Upload local songs to music.youtube.com', style: text.titleMedium),
                           const SizedBox(height: 8),
                           Text(
-                            'Supported directly: MP3, M4A, FLAC, OGG, WMA (up to 300 MB).\n'
-                            'WAV, AIFF, AAC, OPUS, AMR auto-convert to 320 kbps M4A.\n'
-                            'Duplicates are skipped automatically via SHA-256.',
+                            'Tap "Scan Music Library" to load all songs across nested folders.\n'
+                            'Tap "Scan Cloud Library" to unselect songs already uploaded from any device.\n'
+                            'FLAC/MP3/M4A upload untouched; WAV/AIFF/OPUS auto-convert to 320 kbps M4A.',
                             textAlign: TextAlign.center,
                             style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
                           ),
@@ -193,89 +415,124 @@ class UploaderScreen extends ConsumerWidget {
                       ),
                     ),
                   )
-                : ListView.separated(
-                    padding: const EdgeInsets.all(16),
-                    itemCount: queue.items.length,
-                    separatorBuilder: (_, _) => const SizedBox(height: 8),
-                    itemBuilder: (context, i) {
-                      final item = queue.items[i];
-                      final color = switch (item.status) {
-                        UploadStatus.succeeded => TubeVaultTheme.okGreen,
-                        UploadStatus.skippedDuplicate => TubeVaultTheme.warnAmber,
-                        UploadStatus.failed ||
-                        UploadStatus.pausedAuth ||
-                        UploadStatus.unsupported =>
-                          TubeVaultTheme.downRed,
-                        UploadStatus.converting => TubeVaultTheme.warnAmber,
-                        UploadStatus.uploading => scheme.primary,
-                        UploadStatus.queued => scheme.onSurfaceVariant,
-                      };
-                      final icon = switch (item.status) {
-                        UploadStatus.succeeded => Icons.check_circle_rounded,
-                        UploadStatus.skippedDuplicate => Icons.content_copy_rounded,
-                        UploadStatus.failed ||
-                        UploadStatus.pausedAuth ||
-                        UploadStatus.unsupported =>
-                          Icons.error_outline_rounded,
-                        UploadStatus.converting => Icons.transform_rounded,
-                        UploadStatus.uploading => Icons.cloud_upload_rounded,
-                        UploadStatus.queued => Icons.schedule_rounded,
-                      };
+                : NotificationListener<UserScrollNotification>(
+                    onNotification: (notification) {
+                      if (notification.direction != ScrollDirection.idle && _followActive) {
+                        setState(() => _followActive = false);
+                      }
+                      return false;
+                    },
+                    child: Scrollbar(
+                      controller: _scrollController,
+                      interactive: true,
+                      child: ListView.separated(
+                        controller: _scrollController,
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 92),
+                        itemCount: visibleIndices.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 6),
+                        itemBuilder: (context, pos) {
+                          final idx = visibleIndices[pos];
+                          final item = queue.items[idx];
+                          final isActive = idx == queue.activeIndex && queue.isRunning;
+                          final color = switch (item.status) {
+                            UploadStatus.succeeded => TubeVaultTheme.statusOkColor(context),
+                            UploadStatus.skippedDuplicate => TubeVaultTheme.statusWarnColor(context),
+                            UploadStatus.failed ||
+                            UploadStatus.pausedAuth ||
+                            UploadStatus.unsupported =>
+                              TubeVaultTheme.downRed,
+                            UploadStatus.converting => TubeVaultTheme.statusWarnColor(context),
+                            UploadStatus.uploading => scheme.primary,
+                            UploadStatus.queued => scheme.onSurfaceVariant,
+                          };
 
-                      return Card(
-                        child: Padding(
-                          padding: const EdgeInsets.all(12),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
+                          return Card(
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                              side: BorderSide(
+                                color: isActive ? scheme.primary : scheme.outlineVariant,
+                                width: isActive ? 1.6 : 1.0,
+                              ),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Icon(icon, color: color, size: 22),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          item.displayTitle,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: text.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+                                  Row(
+                                    children: [
+                                      Checkbox(
+                                        value: item.selected,
+                                        onChanged: (item.status == UploadStatus.unsupported || isActive)
+                                            ? null
+                                            : (_) => ref
+                                                .read(uploadQueueProvider.notifier)
+                                                .toggleItemSelected(item.path),
+                                      ),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              item.displayTitle,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: text.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+                                            ),
+                                            Text(
+                                              '${item.artist.isNotEmpty ? '${item.artist} • ' : ''}'
+                                              '${Formatters.fileSize(item.sizeBytes)} • ${item.status.label}',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: text.bodySmall?.copyWith(color: color),
+                                            ),
+                                          ],
                                         ),
-                                        Text(
-                                          '${item.artist.isNotEmpty ? '${item.artist}  •  ' : ''}'
-                                          '${Formatters.fileSize(item.sizeBytes)}  •  ${item.status.label}',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                                      ),
+                                      if (item.inCloudLibrary)
+                                        Padding(
+                                          padding: const EdgeInsets.only(right: 8),
+                                          child: Tooltip(
+                                            message: 'Already in YouTube Music cloud library',
+                                            child: Icon(
+                                              Icons.cloud_done_rounded,
+                                              size: 18,
+                                              color: TubeVaultTheme.statusOkColor(context),
+                                            ),
+                                          ),
                                         ),
-                                      ],
-                                    ),
+                                    ],
                                   ),
+                                  if (item.status == UploadStatus.uploading ||
+                                      item.status == UploadStatus.converting) ...[
+                                    Padding(
+                                      padding: const EdgeInsets.fromLTRB(12, 2, 12, 4),
+                                      child: LinearProgressIndicator(
+                                        value: item.status == UploadStatus.uploading && item.progress > 0
+                                            ? item.progress
+                                            : null,
+                                      ),
+                                    ),
+                                  ],
+                                  if (item.errorMessage.isNotEmpty &&
+                                      item.status != UploadStatus.succeeded) ...[
+                                    Padding(
+                                      padding: const EdgeInsets.fromLTRB(48, 0, 12, 4),
+                                      child: Text(
+                                        item.errorMessage,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: text.labelSmall?.copyWith(color: color),
+                                      ),
+                                    ),
+                                  ],
                                 ],
                               ),
-                              if (item.status == UploadStatus.uploading ||
-                                  item.status == UploadStatus.converting) ...[
-                                const SizedBox(height: 8),
-                                LinearProgressIndicator(
-                                  value: item.status == UploadStatus.uploading && item.progress > 0
-                                      ? item.progress
-                                      : null,
-                                ),
-                              ],
-                              if (item.errorMessage.isNotEmpty &&
-                                  item.status != UploadStatus.succeeded) ...[
-                                const SizedBox(height: 4),
-                                Text(
-                                  item.errorMessage,
-                                  style: text.bodySmall?.copyWith(color: color),
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                      );
-                    },
+                            ),
+                          );
+                        },
+                      ),
+                    ),
                   ),
           ),
         ],

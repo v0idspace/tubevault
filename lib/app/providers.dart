@@ -1,8 +1,9 @@
 import 'dart:io';
-import 'dart:typed_data';
 import 'package:audio_metadata_reader/audio_metadata_reader.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import '../core/models/models.dart';
 import '../core/storage/local_db.dart';
 import '../core/storage/secure_store.dart';
@@ -17,6 +18,31 @@ import '../features/uploader/audio_converter.dart';
 import '../features/uploader/media_scanner_service.dart';
 import '../features/uploader/ytm_library_client.dart';
 import '../features/uploader/ytm_upload_client.dart';
+
+/// Removes any orphaned temp files left behind if the OS force-stopped the app mid-upload.
+Future<void> cleanupOrphanedTempFiles() async {
+  try {
+    final tmp = await getTemporaryDirectory();
+    if (!await tmp.exists()) return;
+    await for (final entity in tmp.list()) {
+      if (entity is File && entity.path.toLowerCase().endsWith('.m4a')) {
+        try {
+          await entity.delete();
+        } catch (_) {}
+      }
+    }
+    final safStage = Directory(p.join(tmp.path, 'saf_stage'));
+    if (await safStage.exists()) {
+      await safStage.delete(recursive: true);
+    }
+    // Also clean Android cacheDir/saf_stage if different from tmp
+    final cacheBase = tmp.parent;
+    final altStage = Directory(p.join(cacheBase.path, 'cache', 'saf_stage'));
+    if (await altStage.exists()) {
+      await altStage.delete(recursive: true);
+    }
+  } catch (_) {}
+}
 
 // Singletons
 final secureStoreProvider = Provider<SecureStore>((ref) => SecureStore());
@@ -211,7 +237,6 @@ final thumbnailLoaderProvider = FutureProvider.family<Uint8List?, VideoSnapshot>
   final cached = await cache.read(video.videoId, video.thumbnailSha256);
   if (cached != null) return cached;
 
-  // Fallback to Firestore REST if configured & signed in.
   final projectId = await ref.read(secureStoreProvider).readFirebaseProjectId();
   if (projectId.isEmpty) return null;
   try {
@@ -236,58 +261,216 @@ class UploadQueueState {
   const UploadQueueState({
     this.items = const [],
     this.isRunning = false,
+    this.isScanningCloud = false,
     this.autoConvertToM4a = true,
+    this.skipCloudDuplicates = true,
     this.statusMessage = '',
+    this.activeIndex = -1,
+    this.batchProcessed = 0,
+    this.batchTotal = 0,
+    this.cloudMatchedCount = 0,
+    this.cloudTotalCount = 0,
   });
 
   final List<UploadItem> items;
   final bool isRunning;
+  final bool isScanningCloud;
   final bool autoConvertToM4a;
+  final bool skipCloudDuplicates;
   final String statusMessage;
+  final int activeIndex;
+  final int batchProcessed;
+  final int batchTotal;
+  final int cloudMatchedCount;
+  final int cloudTotalCount;
 
+  int get selectedCount => items.where((e) => e.selected && e.status != UploadStatus.unsupported).length;
   int get succeededCount => items.where((e) => e.status == UploadStatus.succeeded).length;
   int get duplicateCount => items.where((e) => e.status == UploadStatus.skippedDuplicate).length;
   int get failedCount => items.where((e) => e.status == UploadStatus.failed).length;
+  int get doneOrSkippedCount => succeededCount + duplicateCount;
+
+  UploadQueueState copyWith({
+    List<UploadItem>? items,
+    bool? isRunning,
+    bool? isScanningCloud,
+    bool? autoConvertToM4a,
+    bool? skipCloudDuplicates,
+    String? statusMessage,
+    int? activeIndex,
+    int? batchProcessed,
+    int? batchTotal,
+    int? cloudMatchedCount,
+    int? cloudTotalCount,
+  }) =>
+      UploadQueueState(
+        items: items ?? this.items,
+        isRunning: isRunning ?? this.isRunning,
+        isScanningCloud: isScanningCloud ?? this.isScanningCloud,
+        autoConvertToM4a: autoConvertToM4a ?? this.autoConvertToM4a,
+        skipCloudDuplicates: skipCloudDuplicates ?? this.skipCloudDuplicates,
+        statusMessage: statusMessage ?? this.statusMessage,
+        activeIndex: activeIndex ?? this.activeIndex,
+        batchProcessed: batchProcessed ?? this.batchProcessed,
+        batchTotal: batchTotal ?? this.batchTotal,
+        cloudMatchedCount: cloudMatchedCount ?? this.cloudMatchedCount,
+        cloudTotalCount: cloudTotalCount ?? this.cloudTotalCount,
+      );
 }
 
 class UploadQueueController extends Notifier<UploadQueueState> {
+  static const _wakelockChannel = MethodChannel('dev.voidspace.tubevault/wakelock');
   bool _cancelRequested = false;
+  ({Set<String> titleArtist, Set<String> titles})? _cloudIndex;
 
   @override
   UploadQueueState build() => const UploadQueueState();
 
+  Future<void> _setWakeLock(bool on) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _wakelockChannel.invokeMethod<bool>(on ? 'enable' : 'disable');
+    } catch (_) {}
+  }
+
   void setAutoConvert(bool enabled) {
-    state = UploadQueueState(
-      items: state.items
-          .map((item) {
-            if (item.status == UploadStatus.unsupported &&
-                enabled &&
-                AudioConverterService.isConvertibleFile(item.path)) {
-              return item.copyWith(
-                status: UploadStatus.queued,
-                errorMessage: 'Will auto-convert to 320 kbps M4A before upload.',
-              );
-            }
-            if (item.status == UploadStatus.queued &&
-                !enabled &&
-                !YtmUploadClient.isSupportedFile(item.path)) {
-              return item.copyWith(
-                status: UploadStatus.unsupported,
-                errorMessage: 'Enable Auto-convert to upload this format.',
-              );
-            }
-            return item;
-          })
-          .toList(),
-      isRunning: state.isRunning,
-      autoConvertToM4a: enabled,
-      statusMessage: state.statusMessage,
+    final updated = state.items.map((item) {
+      if (item.status == UploadStatus.unsupported &&
+          enabled &&
+          AudioConverterService.isConvertibleFile(item.fileName)) {
+        return item.copyWith(
+          status: UploadStatus.queued,
+          errorMessage: 'Will auto-convert to 320 kbps M4A before upload.',
+        );
+      }
+      if (item.status == UploadStatus.queued &&
+          !enabled &&
+          !YtmUploadClient.isSupportedFile(item.fileName)) {
+        return item.copyWith(
+          status: UploadStatus.unsupported,
+          errorMessage: 'Enable Auto-convert to upload this format.',
+        );
+      }
+      return item;
+    }).toList();
+    state = state.copyWith(items: updated, autoConvertToM4a: enabled);
+  }
+
+  void setSkipCloudDuplicates(bool enabled) {
+    final updated = state.items.map((item) {
+      if (item.inCloudLibrary) {
+        return item.copyWith(selected: !enabled);
+      }
+      return item;
+    }).toList();
+    state = state.copyWith(items: updated, skipCloudDuplicates: enabled);
+  }
+
+  void toggleItemSelected(String path) {
+    final updated = state.items.map((item) {
+      if (item.path == path) {
+        return item.copyWith(selected: !item.selected);
+      }
+      return item;
+    }).toList();
+    state = state.copyWith(items: updated);
+  }
+
+  void setAllSelected(bool selected) {
+    final updated = state.items.map((item) {
+      if (item.status == UploadStatus.unsupported) return item;
+      return item.copyWith(selected: selected);
+    }).toList();
+    state = state.copyWith(items: updated);
+  }
+
+  void selectOnlyUnuploaded() {
+    final updated = state.items.map((item) {
+      final shouldSelect = !item.inCloudLibrary &&
+          item.status != UploadStatus.succeeded &&
+          item.status != UploadStatus.skippedDuplicate &&
+          item.status != UploadStatus.unsupported;
+      return item.copyWith(selected: shouldSelect);
+    }).toList();
+    state = state.copyWith(
+      items: updated,
+      statusMessage: 'Selected ${updated.where((e) => e.selected).length} unuploaded track(s).',
     );
+  }
+
+  void retryFailed() {
+    final updated = state.items.map((item) {
+      if (item.status == UploadStatus.failed || item.status == UploadStatus.pausedAuth) {
+        return item.copyWith(status: UploadStatus.queued, selected: true, progress: 0.0, errorMessage: '');
+      }
+      return item;
+    }).toList();
+    state = state.copyWith(items: updated, statusMessage: 'Re-queued failed tracks.');
+  }
+
+  /// Cross-device scan: fetches ALL songs already uploaded to YouTube Music and
+  /// unselects matching local tracks automatically when `skipCloudDuplicates` is ON.
+  Future<void> scanCloudLibraryAndMatch() async {
+    if (state.isScanningCloud) return;
+    final auth = await ref.read(secureStoreProvider).readYtmBrowserAuth();
+    if (auth == null || auth.cookie.isEmpty) {
+      state = state.copyWith(
+        statusMessage: 'Connect your YouTube Music session in Accounts first.',
+      );
+      return;
+    }
+
+    state = state.copyWith(
+      isScanningCloud: true,
+      statusMessage: 'Scanning your YouTube Music cloud library...',
+    );
+
+    try {
+      final cloudTracks = await ref.read(ytmLibraryClientProvider).fetchUploadedSongs(
+            auth,
+            limit: null,
+            onProgress: (count) {
+              state = state.copyWith(
+                statusMessage: 'Scanning cloud library... ($count songs found)',
+              );
+            },
+          );
+      _cloudIndex = YtmLibraryClient.buildMatchIndex(cloudTracks);
+
+      var matched = 0;
+      final updated = state.items.map((item) {
+        final isMatch = YtmLibraryClient.matchesCloudIndex(item, _cloudIndex!);
+        if (isMatch) {
+          matched++;
+          return item.copyWith(
+            inCloudLibrary: true,
+            selected: state.skipCloudDuplicates ? false : item.selected,
+          );
+        }
+        return item.copyWith(inCloudLibrary: false);
+      }).toList();
+
+      state = state.copyWith(
+        items: updated,
+        isScanningCloud: false,
+        cloudTotalCount: cloudTracks.length,
+        cloudMatchedCount: matched,
+        statusMessage:
+            'Cloud scan complete: ${cloudTracks.length} in cloud, $matched matched & '
+            '${state.skipCloudDuplicates ? 'deselected' : 'flagged'}.',
+      );
+    } catch (e) {
+      state = state.copyWith(
+        isScanningCloud: false,
+        statusMessage: 'Cloud scan failed: $e',
+      );
+    }
   }
 
   Future<void> addDiscoveredItems(List<DiscoveredAudioItem> discovered) async {
     final existing = state.items.map((e) => e.path).toSet();
     final added = <UploadItem>[];
+    var matched = 0;
 
     for (final d in discovered) {
       if (existing.contains(d.uri)) continue;
@@ -296,7 +479,7 @@ class UploadQueueController extends Notifier<UploadQueueState> {
       if (!directlySupported && !convertible) continue;
       existing.add(d.uri);
       final willConvert = !directlySupported && convertible && state.autoConvertToM4a;
-      added.add(UploadItem(
+      var item = UploadItem(
         path: d.uri,
         fileName: d.fileName,
         sizeBytes: d.sizeBytes,
@@ -309,23 +492,27 @@ class UploadQueueController extends Notifier<UploadQueueState> {
             : willConvert
                 ? 'Will auto-convert to 320 kbps M4A before upload.'
                 : 'Unsupported format. Enable Auto-convert to upload.',
-      ));
+      );
+      if (_cloudIndex != null && YtmLibraryClient.matchesCloudIndex(item, _cloudIndex!)) {
+        matched++;
+        item = item.copyWith(
+          inCloudLibrary: true,
+          selected: state.skipCloudDuplicates ? false : true,
+        );
+      }
+      added.add(item);
     }
 
     if (added.isNotEmpty) {
-      state = UploadQueueState(
-        items: [...state.items, ...added],
-        isRunning: state.isRunning,
-        autoConvertToM4a: state.autoConvertToM4a,
-        statusMessage: 'Added ${added.length} track(s) from nested folders.',
+      final all = [...state.items, ...added];
+      state = state.copyWith(
+        items: all,
+        cloudMatchedCount: all.where((e) => e.inCloudLibrary).length,
+        statusMessage:
+            'Added ${added.length} track(s)${matched > 0 ? ' ($matched already in cloud)' : ''}.',
       );
     } else {
-      state = UploadQueueState(
-        items: state.items,
-        isRunning: state.isRunning,
-        autoConvertToM4a: state.autoConvertToM4a,
-        statusMessage: 'No new audio files found.',
-      );
+      state = state.copyWith(statusMessage: 'No new audio files found.');
     }
   }
 
@@ -353,10 +540,10 @@ class UploadQueueController extends Notifier<UploadQueueState> {
     }
 
     if (added.isNotEmpty) {
-      state = UploadQueueState(
-        items: [...state.items, ...added],
-        isRunning: state.isRunning,
-        autoConvertToM4a: state.autoConvertToM4a,
+      final all = [...state.items, ...added];
+      state = state.copyWith(
+        items: all,
+        cloudMatchedCount: all.where((e) => e.inCloudLibrary).length,
         statusMessage: 'Added ${added.length} file(s) to queue.',
       );
     }
@@ -378,12 +565,10 @@ class UploadQueueController extends Notifier<UploadQueueState> {
         title = meta.title ?? '';
         artist = meta.artist ?? '';
         album = meta.album ?? '';
-      } catch (_) {
-        // Fallback to filename if tags are absent or malformed.
-      }
+      } catch (_) {}
     }
 
-    return UploadItem(
+    var item = UploadItem(
       path: file.path,
       fileName: fileName,
       sizeBytes: size,
@@ -397,265 +582,288 @@ class UploadQueueController extends Notifier<UploadQueueState> {
               ? 'Will auto-convert to 320 kbps M4A before upload.'
               : 'Unsupported format. Supported: ${YtmUploadClient.supportedExtensions.join(', ')}.',
     );
+    if (_cloudIndex != null && YtmLibraryClient.matchesCloudIndex(item, _cloudIndex!)) {
+      item = item.copyWith(
+        inCloudLibrary: true,
+        selected: state.skipCloudDuplicates ? false : true,
+      );
+    }
+    return item;
   }
 
   void clearCompleted() {
-    state = UploadQueueState(
-      items: state.items
-          .where((i) =>
-              i.status == UploadStatus.queued ||
-              i.status == UploadStatus.converting ||
-              i.status == UploadStatus.uploading ||
-              i.status == UploadStatus.failed ||
-              i.status == UploadStatus.pausedAuth)
-          .toList(),
-      isRunning: state.isRunning,
-      autoConvertToM4a: state.autoConvertToM4a,
+    final remaining = state.items
+        .where((i) =>
+            i.status == UploadStatus.queued ||
+            i.status == UploadStatus.converting ||
+            i.status == UploadStatus.uploading ||
+            i.status == UploadStatus.failed ||
+            i.status == UploadStatus.pausedAuth)
+        .toList();
+    state = state.copyWith(
+      items: remaining,
+      cloudMatchedCount: remaining.where((e) => e.inCloudLibrary).length,
     );
   }
 
   void clearAll() {
     if (state.isRunning) return;
-    state = UploadQueueState(autoConvertToM4a: state.autoConvertToM4a);
+    state = UploadQueueState(
+      autoConvertToM4a: state.autoConvertToM4a,
+      skipCloudDuplicates: state.skipCloudDuplicates,
+      cloudTotalCount: state.cloudTotalCount,
+    );
   }
 
   void stopAfterCurrent() {
     _cancelRequested = true;
+    state = state.copyWith(statusMessage: 'Stopping after current track...');
   }
 
   Future<void> startQueue() async {
     if (state.isRunning) return;
     final auth = await ref.read(secureStoreProvider).readYtmBrowserAuth();
     if (auth == null || auth.cookie.isEmpty) {
-      state = UploadQueueState(
-        items: state.items,
-        isRunning: false,
-        autoConvertToM4a: state.autoConvertToM4a,
+      state = state.copyWith(
         statusMessage: 'Connect your YouTube Music browser session in Accounts first.',
       );
       return;
     }
 
     _cancelRequested = false;
-    final autoConvert = state.autoConvertToM4a;
-    state = UploadQueueState(
-      items: state.items,
+    final initialTotal = state.items
+        .where((e) =>
+            e.selected &&
+            (e.status == UploadStatus.queued ||
+                e.status == UploadStatus.failed ||
+                e.status == UploadStatus.pausedAuth))
+        .length;
+    if (initialTotal == 0) {
+      state = state.copyWith(statusMessage: 'No selected songs to upload.');
+      return;
+    }
+
+    await _setWakeLock(true);
+    var processed = 0;
+
+    state = state.copyWith(
       isRunning: true,
-      autoConvertToM4a: autoConvert,
-      statusMessage: 'Starting upload queue...',
+      batchProcessed: 0,
+      batchTotal: initialTotal,
+      activeIndex: -1,
+      statusMessage: 'Starting upload (0 / $initialTotal)...',
     );
 
     final uploader = ref.read(ytmUploadClientProvider);
     final converter = ref.read(audioConverterProvider);
     final scanner = ref.read(mediaScannerProvider);
     final localDb = ref.read(localDbProvider);
-    final list = [...state.items];
 
-    for (var i = 0; i < list.length; i++) {
-      if (_cancelRequested) break;
-      final item = list[i];
-      if (item.status != UploadStatus.queued &&
-          item.status != UploadStatus.failed &&
-          item.status != UploadStatus.pausedAuth) {
-        continue;
-      }
+    try {
+      for (var i = 0; i < state.items.length; i++) {
+        if (_cancelRequested) break;
 
-      File? tempStaged;
-      File? tempConverted;
-
-      try {
-        File sourceFile;
-        if (item.path.startsWith('content://')) {
-          list[i] = item.copyWith(
-            status: UploadStatus.uploading,
-            progress: 0.0,
-            errorMessage: 'Reading file from Android storage...',
-          );
-          state = UploadQueueState(
-            items: [...list],
-            isRunning: true,
-            autoConvertToM4a: autoConvert,
-            statusMessage: 'Staging ${item.displayTitle}...',
-          );
-          final stagedPath = await scanner.copyUriToTemp(item.path, item.fileName);
-          tempStaged = File(stagedPath);
-          sourceFile = tempStaged;
-        } else {
-          sourceFile = File(item.path);
-          if (!await sourceFile.exists()) {
-            list[i] = item.copyWith(status: UploadStatus.failed, errorMessage: 'File missing.');
-            state = UploadQueueState(
-              items: [...list],
-              isRunning: true,
-              autoConvertToM4a: autoConvert,
-            );
-            continue;
-          }
-        }
-
-        // Local SHA-256 deduplication on ORIGINAL file so re-scans skip conversion too!
-        final sha = item.sha256.isNotEmpty ? item.sha256 : await HashUtils.sha256File(sourceFile);
-        if (await localDb.isHashUploaded(sha)) {
-          list[i] = item.copyWith(
-            sha256: sha,
-            status: UploadStatus.skippedDuplicate,
-            progress: 1.0,
-            errorMessage: 'Already uploaded earlier (matched SHA-256).',
-          );
-          state = UploadQueueState(
-            items: [...list],
-            isRunning: true,
-            autoConvertToM4a: autoConvert,
-            statusMessage: 'Skipped duplicate: ${item.displayTitle}',
-          );
+        // Re-read live item state so toggling checkboxes DURING upload works immediately!
+        final item = state.items[i];
+        if (!item.selected) continue;
+        if (item.status != UploadStatus.queued &&
+            item.status != UploadStatus.failed &&
+            item.status != UploadStatus.pausedAuth) {
           continue;
         }
 
-        File uploadFile = sourceFile;
+        final autoConvert = state.autoConvertToM4a;
+        File? tempStaged;
+        File? tempConverted;
 
-        if (!YtmUploadClient.isSupportedFile(item.fileName)) {
-          if (!autoConvert || !AudioConverterService.isConvertibleFile(item.fileName)) {
-            list[i] = item.copyWith(
-              status: UploadStatus.unsupported,
-              errorMessage: 'Unsupported format and auto-convert is disabled.',
+        void updateItem(UploadItem next, {String? message}) {
+          final copy = [...state.items];
+          if (i < copy.length) copy[i] = next;
+          state = state.copyWith(
+            items: copy,
+            activeIndex: i,
+            batchProcessed: processed,
+            statusMessage: message ?? state.statusMessage,
+          );
+        }
+
+        try {
+          File sourceFile;
+          if (item.path.startsWith('content://')) {
+            updateItem(
+              item.copyWith(
+                status: UploadStatus.uploading,
+                progress: 0.0,
+                errorMessage: 'Reading file from Android storage...',
+              ),
+              message: 'Staging (${processed + 1} / $initialTotal): ${item.displayTitle}',
             );
-            state = UploadQueueState(
-              items: [...list],
-              isRunning: true,
-              autoConvertToM4a: autoConvert,
+            final stagedPath = await scanner.copyUriToTemp(item.path, item.fileName);
+            tempStaged = File(stagedPath);
+            sourceFile = tempStaged;
+          } else {
+            sourceFile = File(item.path);
+            if (!await sourceFile.exists()) {
+              processed++;
+              updateItem(item.copyWith(status: UploadStatus.failed, errorMessage: 'File missing.'));
+              continue;
+            }
+          }
+
+          // Local SHA-256 deduplication on ORIGINAL file
+          final sha = item.sha256.isNotEmpty ? item.sha256 : await HashUtils.sha256File(sourceFile);
+          if (await localDb.isHashUploaded(sha)) {
+            processed++;
+            updateItem(
+              item.copyWith(
+                sha256: sha,
+                status: UploadStatus.skippedDuplicate,
+                progress: 1.0,
+                inCloudLibrary: true,
+                selected: false,
+                errorMessage: 'Already uploaded (matched SHA-256).',
+              ),
+              message: 'Skipped duplicate ($processed / $initialTotal): ${item.displayTitle}',
             );
             continue;
           }
 
-          list[i] = item.copyWith(
-            sha256: sha,
-            status: UploadStatus.converting,
-            progress: 0.0,
-            errorMessage: 'Transcoding to 320 kbps M4A...',
-          );
-          state = UploadQueueState(
-            items: [...list],
-            isRunning: true,
-            autoConvertToM4a: autoConvert,
-            statusMessage: 'Converting ${item.displayTitle} → 320 kbps M4A...',
-          );
+          File uploadFile = sourceFile;
 
-          // Best-effort metadata read from original before transcoding
-          AudioMetadata? sourceMeta;
-          try {
-            sourceMeta = readMetadata(sourceFile, getImage: true);
-          } catch (_) {}
-
-          tempConverted = await converter.convertToM4a(inputFile: sourceFile);
-          uploadFile = tempConverted;
-
-          // Best-effort copy of title/artist/album/cover art onto converted M4A
-          try {
-            final tTitle = sourceMeta?.title ?? item.title;
-            final tArtist = sourceMeta?.artist ?? item.artist;
-            final tAlbum = sourceMeta?.album ?? item.album;
-            final pics = sourceMeta?.pictures ?? const [];
-            if (tTitle.isNotEmpty || tArtist.isNotEmpty || tAlbum.isNotEmpty || pics.isNotEmpty) {
-              updateMetadata(uploadFile, (m) {
-                if (tTitle.isNotEmpty) m.setTitle(tTitle);
-                if (tArtist.isNotEmpty) m.setArtist(tArtist);
-                if (tAlbum.isNotEmpty) m.setAlbum(tAlbum);
-                if (pics.isNotEmpty) m.setPictures(pics);
-              });
+          if (!YtmUploadClient.isSupportedFile(item.fileName)) {
+            if (!autoConvert || !AudioConverterService.isConvertibleFile(item.fileName)) {
+              processed++;
+              updateItem(
+                item.copyWith(
+                  status: UploadStatus.unsupported,
+                  errorMessage: 'Unsupported format and auto-convert is disabled.',
+                ),
+              );
+              continue;
             }
-          } catch (_) {}
-        }
 
-        list[i] = item.copyWith(
-          sha256: sha,
-          status: UploadStatus.uploading,
-          progress: 0.0,
-          errorMessage: tempConverted != null ? 'Uploading converted 320k M4A...' : '',
-        );
-        state = UploadQueueState(
-          items: [...list],
-          isRunning: true,
-          autoConvertToM4a: autoConvert,
-          statusMessage: 'Uploading ${item.displayTitle}...',
-        );
-
-        final result = await uploader.uploadSong(
-          file: uploadFile,
-          auth: auth,
-          onProgress: (progress) {
-            list[i] = list[i].copyWith(progress: progress);
-            state = UploadQueueState(
-              items: [...list],
-              isRunning: true,
-              autoConvertToM4a: autoConvert,
-              statusMessage: 'Uploading ${item.displayTitle} (${(progress * 100).round()}%)',
+            updateItem(
+              item.copyWith(
+                sha256: sha,
+                status: UploadStatus.converting,
+                progress: 0.0,
+                errorMessage: 'Transcoding to 320 kbps M4A...',
+              ),
+              message: 'Converting (${processed + 1} / $initialTotal): ${item.displayTitle}',
             );
-          },
-        );
 
-        list[i] = list[i].copyWith(
-          status: result.status,
-          progress: result.status == UploadStatus.succeeded ? 1.0 : list[i].progress,
-          errorMessage: result.message,
-        );
+            AudioMetadata? sourceMeta;
+            try {
+              sourceMeta = readMetadata(sourceFile, getImage: true);
+            } catch (_) {}
 
-        if (result.status == UploadStatus.succeeded ||
-            result.status == UploadStatus.skippedDuplicate) {
-          await localDb.recordUpload(
-            sha256: sha,
-            fileName: item.fileName,
-            filePath: item.path,
-            sizeBytes: item.sizeBytes,
-            status: result.status.name,
+            tempConverted = await converter.convertToM4a(inputFile: sourceFile);
+            uploadFile = tempConverted;
+
+            try {
+              final tTitle = sourceMeta?.title ?? item.title;
+              final tArtist = sourceMeta?.artist ?? item.artist;
+              final tAlbum = sourceMeta?.album ?? item.album;
+              final pics = sourceMeta?.pictures ?? const [];
+              if (tTitle.isNotEmpty || tArtist.isNotEmpty || tAlbum.isNotEmpty || pics.isNotEmpty) {
+                updateMetadata(uploadFile, (m) {
+                  if (tTitle.isNotEmpty) m.setTitle(tTitle);
+                  if (tArtist.isNotEmpty) m.setArtist(tArtist);
+                  if (tAlbum.isNotEmpty) m.setAlbum(tAlbum);
+                  if (pics.isNotEmpty) m.setPictures(pics);
+                });
+              }
+            } catch (_) {}
+          }
+
+          updateItem(
+            item.copyWith(
+              sha256: sha,
+              status: UploadStatus.uploading,
+              progress: 0.0,
+              errorMessage: tempConverted != null ? 'Uploading converted 320k M4A...' : '',
+            ),
+            message: 'Uploading (${processed + 1} / $initialTotal): ${item.displayTitle}',
           );
-        }
 
-        if (result.status == UploadStatus.pausedAuth) {
-          state = UploadQueueState(
-            items: [...list],
-            isRunning: false,
-            autoConvertToM4a: autoConvert,
-            statusMessage: 'Upload paused: browser session expired. Update it in Accounts.',
+          final result = await uploader.uploadSong(
+            file: uploadFile,
+            auth: auth,
+            onProgress: (progress) {
+              updateItem(
+                state.items[i].copyWith(progress: progress),
+                message:
+                    'Uploading (${processed + 1} / $initialTotal): ${item.displayTitle} (${(progress * 100).round()}%)',
+              );
+            },
           );
-          return;
-        }
-      } catch (e) {
-        list[i] = list[i].copyWith(
-          status: UploadStatus.failed,
-          errorMessage: 'Conversion/upload error: $e',
-        );
-      } finally {
-        if (tempConverted != null && await tempConverted.exists()) {
-          try {
-            await tempConverted.delete();
-          } catch (_) {}
-        }
-        if (tempStaged != null && await tempStaged.exists()) {
-          try {
-            await tempStaged.delete();
-          } catch (_) {}
+
+          processed++;
+          final inCloud = result.status == UploadStatus.succeeded ||
+              result.status == UploadStatus.skippedDuplicate;
+          updateItem(
+            state.items[i].copyWith(
+              status: result.status,
+              progress: result.status == UploadStatus.succeeded ? 1.0 : state.items[i].progress,
+              inCloudLibrary: inCloud ? true : state.items[i].inCloudLibrary,
+              selected: inCloud ? false : state.items[i].selected,
+              errorMessage: result.message,
+            ),
+          );
+
+          if (inCloud) {
+            await localDb.recordUpload(
+              sha256: sha,
+              fileName: item.fileName,
+              filePath: item.path,
+              sizeBytes: item.sizeBytes,
+              status: result.status.name,
+            );
+          }
+
+          if (result.status == UploadStatus.pausedAuth) {
+            state = state.copyWith(
+              isRunning: false,
+              batchProcessed: processed,
+              statusMessage: 'Paused ($processed / $initialTotal): browser session expired.',
+            );
+            return;
+          }
+        } catch (e) {
+          processed++;
+          updateItem(
+            state.items[i].copyWith(
+              status: UploadStatus.failed,
+              errorMessage: 'Conversion/upload error: $e',
+            ),
+          );
+        } finally {
+          if (tempConverted != null && await tempConverted.exists()) {
+            try {
+              await tempConverted.delete();
+            } catch (_) {}
+          }
+          if (tempStaged != null && await tempStaged.exists()) {
+            try {
+              await tempStaged.delete();
+            } catch (_) {}
+          }
         }
       }
 
-      state = UploadQueueState(
-        items: [...list],
-        isRunning: true,
-        autoConvertToM4a: autoConvert,
+      state = state.copyWith(
+        isRunning: false,
+        activeIndex: -1,
+        batchProcessed: processed,
+        cloudMatchedCount: state.items.where((e) => e.inCloudLibrary).length,
+        statusMessage: _cancelRequested
+            ? 'Stopped at $processed / $initialTotal (${state.succeededCount} uploaded, ${state.duplicateCount} dup, ${state.failedCount} failed).'
+            : 'Done! $processed / $initialTotal (${state.succeededCount} uploaded, ${state.duplicateCount} dup, ${state.failedCount} failed).',
       );
+      ref.invalidate(cloudLibraryProvider);
+    } finally {
+      await _setWakeLock(false);
     }
-
-    final ok = list.where((e) => e.status == UploadStatus.succeeded).length;
-    final dup = list.where((e) => e.status == UploadStatus.skippedDuplicate).length;
-    final fail = list.where((e) => e.status == UploadStatus.failed).length;
-    state = UploadQueueState(
-      items: [...list],
-      isRunning: false,
-      autoConvertToM4a: autoConvert,
-      statusMessage: _cancelRequested
-          ? 'Stopped. Uploaded $ok, duplicates $dup, failed $fail.'
-          : 'Finished! Uploaded $ok, duplicates $dup, failed $fail.',
-    );
-    ref.invalidate(cloudLibraryProvider);
   }
 }
 
@@ -663,9 +871,9 @@ final uploadQueueProvider = NotifierProvider<UploadQueueController, UploadQueueS
   UploadQueueController.new,
 );
 
-// Cloud uploaded tracks from music.youtube.com
+// Cloud uploaded tracks from music.youtube.com (full paginated fetch)
 final cloudLibraryProvider = FutureProvider<List<CloudUploadedTrack>>((ref) async {
   final auth = await ref.read(secureStoreProvider).readYtmBrowserAuth();
   if (auth == null || auth.cookie.isEmpty) return const [];
-  return ref.read(ytmLibraryClientProvider).fetchUploadedSongs(auth, limit: 250);
+  return ref.read(ytmLibraryClientProvider).fetchUploadedSongs(auth, limit: null);
 });

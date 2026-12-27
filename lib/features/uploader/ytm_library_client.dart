@@ -16,14 +16,17 @@ class YtmLibraryClient {
 
   Future<List<CloudUploadedTrack>> fetchUploadedSongs(
     YtmBrowserAuth auth, {
-    int limit = 200,
+    int? limit,
+    void Function(int fetchedSoFar)? onProgress,
   }) async {
     final tracks = <CloudUploadedTrack>[];
     String? continuation;
     var first = true;
+    final seenTokens = <String>{};
 
-    while (tracks.length < limit && (first || continuation != null)) {
+    while ((limit == null || tracks.length < limit) && (first || continuation != null)) {
       first = false;
+      if (continuation != null && !seenTokens.add(continuation)) break;
       final params = continuation != null
           ? '&ctoken=${Uri.encodeQueryComponent(continuation)}&continuation=${Uri.encodeQueryComponent(continuation)}'
           : '';
@@ -47,10 +50,59 @@ class YtmLibraryClient {
       final json = jsonDecode(resp.body) as Map<String, Object?>;
       final parsed = _parseShelf(json);
       tracks.addAll(parsed.tracks);
+      onProgress?.call(tracks.length);
       continuation = parsed.continuation;
     }
 
-    return tracks.take(limit).toList();
+    return limit == null ? tracks : tracks.take(limit).toList();
+  }
+
+  /// Normalizes a song title/artist/filename for cross-device duplicate matching
+  /// against YouTube Music's cloud uploaded library.
+  static String normalizeKey(String value) {
+    final stripped = value
+        .toLowerCase()
+        .replaceAll(RegExp(r'\.(mp3|m4a|flac|ogg|wma|wav|aiff|aif|aac|opus|amr)$'), '')
+        .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
+        .trim();
+    return stripped;
+  }
+
+  /// Builds matching keys from a [CloudUploadedTrack] (title+artist AND title-only fallback).
+  static ({Set<String> titleArtist, Set<String> titles}) buildMatchIndex(
+    List<CloudUploadedTrack> cloudTracks,
+  ) {
+    final titleArtist = <String>{};
+    final titles = <String>{};
+    for (final t in cloudTracks) {
+      final nt = normalizeKey(t.title);
+      final na = normalizeKey(t.artist);
+      if (nt.isNotEmpty) {
+        titles.add(nt);
+        if (na.isNotEmpty) {
+          titleArtist.add('$nt|$na');
+        }
+      }
+    }
+    return (titleArtist: titleArtist, titles: titles);
+  }
+
+  /// Returns `true` when [item] matches a track already present in the cloud index.
+  static bool matchesCloudIndex(
+    UploadItem item,
+    ({Set<String> titleArtist, Set<String> titles}) index,
+  ) {
+    final candidateTitles = <String>{
+      if (item.title.isNotEmpty) normalizeKey(item.title),
+      normalizeKey(item.fileName),
+    }..remove('');
+    final na = normalizeKey(item.artist);
+
+    for (final nt in candidateTitles) {
+      if (na.isNotEmpty && index.titleArtist.contains('$nt|$na')) return true;
+      if (na.isEmpty && index.titles.contains(nt)) return true;
+    }
+    return false;
   }
 
   Future<void> deleteUploadedTrack(YtmBrowserAuth auth, String entityId) async {
