@@ -1,3 +1,7 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -23,6 +27,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
   bool _busyGoogle = false;
   bool _busyFirebase = false;
   bool _busyYtm = false;
+  String _googleStatus = '';
   String _firebaseStatus = '';
   String _ytmStatus = '';
   List<FirebaseProjectInfo> _discoveredProjects = const [];
@@ -51,8 +56,42 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
     super.dispose();
   }
 
+  Future<void> _importOAuthJson() async {
+    final files = await FilePicker.pickFiles(
+      dialogTitle: 'Select Google OAuth JSON (client_secret_*.json)',
+      type: FileType.custom,
+      allowedExtensions: ['json'],
+    );
+    if (files.isEmpty || files.first.path == null) return;
+    try {
+      final raw = await File(files.first.path!).readAsString();
+      final decoded = jsonDecode(raw) as Map<String, Object?>;
+      final section = (decoded['installed'] ?? decoded['web'] ?? decoded) as Map<String, Object?>;
+      final id = (section['client_id'] as String?) ?? '';
+      final secret = (section['client_secret'] as String?) ?? '';
+      if (id.isEmpty) {
+        throw const FormatException('Could not find "client_id" in that JSON file.');
+      }
+      _clientIdCtrl.text = id;
+      _clientSecretCtrl.text = secret;
+      final store = ref.read(secureStoreProvider);
+      await store.writeOAuthClientId(id);
+      if (secret.isNotEmpty) await store.writeOAuthClientSecret(secret);
+      setState(() => _googleStatus = 'Imported OAuth config! Tap "Sign in with Google".');
+    } catch (e) {
+      setState(() => _googleStatus = 'Could not read JSON: $e');
+    }
+  }
+
   Future<void> _signInGoogle() async {
-    setState(() => _busyGoogle = true);
+    if (_clientIdCtrl.text.trim().isEmpty) {
+      setState(() => _googleStatus = 'Tap "Import JSON" (or enter Client ID below) first.');
+      return;
+    }
+    setState(() {
+      _busyGoogle = true;
+      _googleStatus = 'Opening browser for Google sign-in...';
+    });
     try {
       final creds = await ref.read(googleOAuthProvider).signInWithLoopback(
             clientId: _clientIdCtrl.text,
@@ -60,14 +99,10 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
           );
       await ref.read(accountProvider.notifier).reload();
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Signed in as ${creds.email.isNotEmpty ? creds.email : 'Google account'}.')),
-        );
+        setState(() => _googleStatus = 'Signed in${creds.email.isNotEmpty ? ' as ${creds.email}' : ''}.');
       }
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
-      }
+      if (mounted) setState(() => _googleStatus = '$e');
     } finally {
       if (mounted) setState(() => _busyGoogle = false);
     }
@@ -80,14 +115,10 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
       _manualTokenCtrl.clear();
       await ref.read(accountProvider.notifier).reload();
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Token saved${creds.email.isNotEmpty ? ' (${creds.email})' : ''}.')),
-        );
+        setState(() => _googleStatus = 'Token saved${creds.email.isNotEmpty ? ' (${creds.email})' : ''}.');
       }
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
-      }
+      if (mounted) setState(() => _googleStatus = '$e');
     } finally {
       if (mounted) setState(() => _busyGoogle = false);
     }
@@ -96,7 +127,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
   Future<void> _discoverProjects() async {
     setState(() {
       _busyFirebase = true;
-      _firebaseStatus = 'Scanning your Google account for Firebase/Cloud projects...';
+      _firebaseStatus = 'Scanning your Google account for projects...';
     });
     try {
       final token = await ref.read(googleOAuthProvider).getValidAccessToken();
@@ -104,11 +135,11 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
       setState(() {
         _discoveredProjects = list;
         _firebaseStatus = list.isEmpty
-            ? 'No projects found. Tap "Auto-Create Firebase DB" below.'
-            : 'Found ${list.length} project(s). Tap one to connect.';
+            ? 'No projects yet — tap "Auto-Create Free DB".'
+            : 'Tap any project below to use it.';
       });
     } catch (e) {
-      setState(() => _firebaseStatus = 'Discovery failed: $e');
+      setState(() => _firebaseStatus = 'Scan failed: $e');
     } finally {
       if (mounted) setState(() => _busyFirebase = false);
     }
@@ -131,7 +162,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
           );
       _projectIdCtrl.text = info.projectId;
       await ref.read(accountProvider.notifier).setFirebaseProjectId(info.projectId);
-      setState(() => _firebaseStatus = 'Connected to "${info.projectId}" (Spark Firestore ready).');
+      setState(() => _firebaseStatus = 'Connected to "${info.projectId}" (free tier).');
     } catch (e) {
       setState(() => _firebaseStatus = 'Setup failed: $e');
     } finally {
@@ -142,7 +173,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
   Future<void> _autoCreateFirebase() async {
     setState(() {
       _busyFirebase = true;
-      _firebaseStatus = 'Creating a new TubeVault Firebase project...';
+      _firebaseStatus = 'Creating a new TubeVault database...';
     });
     try {
       final token = await ref.read(googleOAuthProvider).getValidAccessToken();
@@ -154,7 +185,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
           );
       _projectIdCtrl.text = id;
       await ref.read(accountProvider.notifier).setFirebaseProjectId(id);
-      setState(() => _firebaseStatus = 'Created and connected "$id" (free Spark Firestore)!');
+      setState(() => _firebaseStatus = 'Created & connected "$id" (free tier)!');
     } catch (e) {
       setState(() => _firebaseStatus = '$e');
     } finally {
@@ -162,10 +193,33 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
     }
   }
 
+  Future<void> _pasteFromClipboardAndVerify() async {
+    final clip = await Clipboard.getData(Clipboard.kTextPlain);
+    final raw = clip?.text?.trim() ?? '';
+    if (raw.isEmpty) {
+      setState(() => _ytmStatus = 'Clipboard is empty. Copy cURL/headers from PC first.');
+      return;
+    }
+    _ytmHeadersCtrl.text = raw;
+    await _saveYtmSession();
+  }
+
+  Future<void> _importBrowserJson() async {
+    final files = await FilePicker.pickFiles(
+      dialogTitle: 'Select browser.json (ytmusicapi format)',
+      type: FileType.custom,
+      allowedExtensions: ['json', 'txt'],
+    );
+    if (files.isEmpty || files.first.path == null) return;
+    final raw = await File(files.first.path!).readAsString();
+    _ytmHeadersCtrl.text = raw;
+    await _saveYtmSession();
+  }
+
   Future<void> _saveYtmSession() async {
     setState(() {
       _busyYtm = true;
-      _ytmStatus = 'Parsing & verifying YouTube Music session...';
+      _ytmStatus = 'Verifying YouTube Music session...';
     });
     try {
       final auth = HeaderParser.parse(_ytmHeadersCtrl.text);
@@ -174,7 +228,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
       _ytmHeadersCtrl.clear();
       ref.invalidate(cloudLibraryProvider);
       setState(() {
-        _ytmStatus = 'Connected! Verified access (${tracks.length}${tracks.length == 25 ? '+' : ''} uploaded tracks found).';
+        _ytmStatus = 'Connected! Found ${tracks.length}${tracks.length == 25 ? '+' : ''} uploaded track(s).';
       });
     } catch (e) {
       setState(() => _ytmStatus = 'Error: $e');
@@ -186,6 +240,10 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
   @override
   Widget build(BuildContext context) {
     final account = ref.watch(accountProvider).value;
+    final googleOk = account?.isGoogleConnected ?? false;
+    final fbOk = account?.isFirebaseConfigured ?? false;
+    final ytmOk = account?.isYtmConnected ?? false;
+    final doneCount = (googleOk ? 1 : 0) + (fbOk ? 1 : 0) + (ytmOk ? 1 : 0);
     final text = Theme.of(context).textTheme;
     final scheme = Theme.of(context).colorScheme;
 
@@ -194,7 +252,46 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          // 1. Google OAuth
+          // Progress header
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Text(
+                        'Setup Progress',
+                        style: text.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+                      ),
+                      const Spacer(),
+                      Text(
+                        '$doneCount / 3 ready',
+                        style: text.labelMedium?.copyWith(
+                          color: doneCount == 3
+                              ? TubeVaultTheme.statusOkColor(context)
+                              : TubeVaultTheme.statusWarnColor(context),
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  LinearProgressIndicator(value: doneCount / 3.0),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Need only uploads? Skip straight to Step 3. '
+                    'Want playlist backups too? Finish Steps 1 & 2.',
+                    style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+
+          // Step 1: Google Sign-In
           Card(
             child: Padding(
               padding: const EdgeInsets.all(16),
@@ -206,42 +303,29 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                       const Icon(Icons.verified_user_outlined),
                       const SizedBox(width: 8),
                       Expanded(
-                        child: Text('1. Google OAuth (YouTube + Firestore)',
+                        child: Text('1. Google Account',
                             style: text.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
                       ),
-                      _statusDot(account?.isGoogleConnected ?? false),
+                      _statusPill(context, googleOk),
                     ],
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    account?.isGoogleConnected == true
+                    googleOk
                         ? 'Signed in${account!.googleCreds!.email.isNotEmpty ? ' as ${account.googleCreds!.email}' : ''}.'
-                        : 'Uses your system browser + loopback PKCE (no WebView).',
+                        : 'Download your free OAuth JSON once from Google Cloud Console, import it here, and tap Sign in.',
                     style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: _clientIdCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'OAuth 2.0 Client ID (Desktop app)',
-                      hintText: '123456-xxxx.apps.googleusercontent.com',
-                      isDense: true,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: _clientSecretCtrl,
-                    obscureText: true,
-                    decoration: const InputDecoration(
-                      labelText: 'OAuth Client Secret (if required by Google)',
-                      isDense: true,
-                    ),
                   ),
                   const SizedBox(height: 12),
                   Wrap(
                     spacing: 10,
                     runSpacing: 8,
                     children: [
+                      OutlinedButton.icon(
+                        onPressed: _busyGoogle ? null : _importOAuthJson,
+                        icon: const Icon(Icons.file_open_outlined, size: 18),
+                        label: const Text('Import OAuth JSON'),
+                      ),
                       FilledButton.icon(
                         onPressed: _busyGoogle ? null : _signInGoogle,
                         icon: _busyGoogle
@@ -250,44 +334,68 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                                 height: 16,
                                 child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                               )
-                            : const Icon(Icons.login_rounded),
-                        label: Text(account?.isGoogleConnected == true ? 'Re-authenticate' : 'Sign in with Google'),
+                            : const Icon(Icons.login_rounded, size: 18),
+                        label: Text(googleOk ? 'Re-sign in' : 'Sign in with Google'),
                       ),
-                      OutlinedButton.icon(
-                        onPressed: () => launchUrl(
-                          Uri.parse('https://console.cloud.google.com/apis/credentials'),
-                          mode: LaunchMode.externalApplication,
-                        ),
-                        icon: const Icon(Icons.open_in_new_rounded, size: 16),
-                        label: const Text('Cloud Console'),
-                      ),
-                      if (account?.isGoogleConnected == true)
+                      if (googleOk)
                         TextButton(
                           onPressed: () => ref.read(accountProvider.notifier).signOutGoogle(),
                           child: const Text('Sign out'),
                         ),
                     ],
                   ),
-                  const SizedBox(height: 10),
+                  if (_googleStatus.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Text(_googleStatus, style: text.bodySmall),
+                  ],
                   ExpansionTile(
                     tilePadding: EdgeInsets.zero,
-                    title: Text('Or paste an OAuth access token manually', style: text.bodySmall),
+                    childrenPadding: const EdgeInsets.only(top: 6),
+                    title: Text('Advanced / enter manually', style: text.bodySmall),
                     children: [
+                      TextField(
+                        controller: _clientIdCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'OAuth 2.0 Client ID (Desktop app)',
+                          hintText: '123456-xxxx.apps.googleusercontent.com',
+                          isDense: true,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      TextField(
+                        controller: _clientSecretCtrl,
+                        obscureText: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Client Secret (optional)',
+                          isDense: true,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
                       TextField(
                         controller: _manualTokenCtrl,
                         decoration: const InputDecoration(
-                          labelText: 'Bearer access token',
+                          labelText: 'Or paste Bearer access token',
                           hintText: 'ya29.a0...',
                           isDense: true,
                         ),
                       ),
                       const SizedBox(height: 8),
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: FilledButton.tonal(
-                          onPressed: _busyGoogle ? null : _saveManualToken,
-                          child: const Text('Use Token'),
-                        ),
+                      Wrap(
+                        spacing: 8,
+                        children: [
+                          FilledButton.tonal(
+                            onPressed: _busyGoogle ? null : _saveManualToken,
+                            child: const Text('Use Token'),
+                          ),
+                          TextButton.icon(
+                            onPressed: () => launchUrl(
+                              Uri.parse('https://console.cloud.google.com/apis/credentials'),
+                              mode: LaunchMode.externalApplication,
+                            ),
+                            icon: const Icon(Icons.open_in_new_rounded, size: 15),
+                            label: const Text('Open Cloud Console'),
+                          ),
+                        ],
                       ),
                     ],
                   ),
@@ -297,7 +405,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
           ),
           const SizedBox(height: 14),
 
-          // 2. Firebase Firestore (User's own Spark DB)
+          // Step 2: Free Cloud Database
           Card(
             child: Padding(
               padding: const EdgeInsets.all(16),
@@ -309,37 +417,18 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                       const Icon(Icons.storage_rounded),
                       const SizedBox(width: 8),
                       Expanded(
-                        child: Text('2. Your Firebase Firestore (Free Spark Tier)',
+                        child: Text('2. Free Cloud Database',
                             style: text.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
                       ),
-                      _statusDot(account?.isFirebaseConfigured ?? false),
+                      _statusPill(context, fbOk),
                     ],
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    'Stores metadata + embedded 640×480 JPEG thumbnails as binary bytesValue (1 GiB free, no credit card).',
+                    fbOk
+                        ? 'Connected to "${account!.firebaseProjectId}".'
+                        : 'Saves playlists & 640×480 thumbnails on your own free Firebase Spark database (1 GiB, no credit card).',
                     style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _projectIdCtrl,
-                          decoration: const InputDecoration(
-                            labelText: 'Firebase Project ID',
-                            hintText: 'tubevault-1234567',
-                            isDense: true,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      FilledButton.tonal(
-                        onPressed: () =>
-                            ref.read(accountProvider.notifier).setFirebaseProjectId(_projectIdCtrl.text),
-                        child: const Text('Save'),
-                      ),
-                    ],
                   ),
                   const SizedBox(height: 12),
                   Wrap(
@@ -347,31 +436,19 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                     runSpacing: 8,
                     children: [
                       FilledButton.icon(
-                        onPressed: (_busyFirebase || !(account?.isGoogleConnected ?? false))
-                            ? null
-                            : _autoCreateFirebase,
+                        onPressed: (_busyFirebase || !googleOk) ? null : _autoCreateFirebase,
                         icon: const Icon(Icons.auto_awesome_rounded, size: 18),
-                        label: const Text('Auto-Create Firebase DB'),
+                        label: const Text('Auto-Create Free DB'),
                       ),
                       OutlinedButton.icon(
-                        onPressed: (_busyFirebase || !(account?.isGoogleConnected ?? false))
-                            ? null
-                            : _discoverProjects,
+                        onPressed: (_busyFirebase || !googleOk) ? null : _discoverProjects,
                         icon: const Icon(Icons.search_rounded, size: 18),
                         label: const Text('Find My Projects'),
-                      ),
-                      OutlinedButton.icon(
-                        onPressed: () => launchUrl(
-                          Uri.parse('https://console.firebase.google.com/'),
-                          mode: LaunchMode.externalApplication,
-                        ),
-                        icon: const Icon(Icons.open_in_new_rounded, size: 16),
-                        label: const Text('Firebase Console'),
                       ),
                     ],
                   ),
                   if (_firebaseStatus.isNotEmpty) ...[
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 8),
                     Text(_firebaseStatus, style: text.bodySmall),
                   ],
                   if (_discoveredProjects.isNotEmpty) ...[
@@ -382,7 +459,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                         contentPadding: EdgeInsets.zero,
                         title: Text(p.displayName),
                         subtitle: Text(
-                          '${p.projectId} • ${p.isFirebaseEnabled ? 'Firebase active' : 'GCP project (will enable Firebase)'}',
+                          '${p.projectId} • ${p.isFirebaseEnabled ? 'Firebase active' : 'Will enable Firebase'}',
                         ),
                         trailing: TextButton(
                           onPressed: _busyFirebase ? null : () => _selectProject(p),
@@ -391,13 +468,41 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                       ),
                     ),
                   ],
+                  ExpansionTile(
+                    tilePadding: EdgeInsets.zero,
+                    childrenPadding: const EdgeInsets.only(top: 6),
+                    title: Text('Advanced / enter Project ID manually', style: text.bodySmall),
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _projectIdCtrl,
+                              decoration: const InputDecoration(
+                                labelText: 'Firebase Project ID',
+                                hintText: 'tubevault-1234567',
+                                isDense: true,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          FilledButton.tonal(
+                            onPressed: () => ref
+                                .read(accountProvider.notifier)
+                                .setFirebaseProjectId(_projectIdCtrl.text),
+                            child: const Text('Save'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ],
               ),
             ),
           ),
           const SizedBox(height: 14),
 
-          // 3. YouTube Music Browser Auth (for Uploads)
+          // Step 3: YT Music Upload Login
           Card(
             child: Padding(
               padding: const EdgeInsets.all(16),
@@ -409,64 +514,74 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                       const Icon(Icons.cookie_outlined),
                       const SizedBox(width: 8),
                       Expanded(
-                        child: Text('3. YT Music Session (For Uploads)',
+                        child: Text('3. YT Music Upload Login',
                             style: text.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
                       ),
-                      _statusDot(account?.isYtmConnected ?? false),
+                      _statusPill(context, ytmOk),
                     ],
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    'Open music.youtube.com → DevTools (F12) → Network → filter "browse" → right-click → Copy as cURL or Copy Request Headers (browser.json also supported).',
+                    'Done once on a computer: open music.youtube.com → F12 → Network → '
+                    'filter "browse" → right-click → Copy as cURL, then send it here (or import browser.json).',
                     style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                   ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 12),
                   Wrap(
                     spacing: 10,
                     runSpacing: 8,
                     children: [
-                      OutlinedButton.icon(
-                        onPressed: () => launchUrl(
-                          Uri.parse('https://music.youtube.com/'),
-                          mode: LaunchMode.externalApplication,
-                        ),
-                        icon: const Icon(Icons.open_in_new_rounded, size: 16),
-                        label: const Text('Open YT Music'),
+                      FilledButton.icon(
+                        onPressed: _busyYtm ? null : _pasteFromClipboardAndVerify,
+                        icon: _busyYtm
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                              )
+                            : const Icon(Icons.content_paste_rounded, size: 18),
+                        label: const Text('Paste & Verify'),
                       ),
-                      if (account?.isYtmConnected == true)
+                      OutlinedButton.icon(
+                        onPressed: _busyYtm ? null : _importBrowserJson,
+                        icon: const Icon(Icons.file_open_outlined, size: 18),
+                        label: const Text('Import browser.json'),
+                      ),
+                      if (ytmOk)
                         TextButton(
                           onPressed: () => ref.read(accountProvider.notifier).clearYtmAuth(),
                           child: const Text('Disconnect'),
                         ),
                     ],
                   ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: _ytmHeadersCtrl,
-                    maxLines: 5,
-                    minLines: 3,
-                    decoration: const InputDecoration(
-                      labelText: 'Paste headers, cURL, or browser.json',
-                      hintText: 'curl \'https://music.youtube.com/youtubei/v1/browse?...\' -H \'cookie: ...\'',
-                      alignLabelWithHint: true,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  FilledButton.icon(
-                    onPressed: _busyYtm ? null : _saveYtmSession,
-                    icon: _busyYtm
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                          )
-                        : const Icon(Icons.check_rounded),
-                    label: const Text('Verify & Save Session'),
-                  ),
                   if (_ytmStatus.isNotEmpty) ...[
                     const SizedBox(height: 8),
                     Text(_ytmStatus, style: text.bodySmall),
                   ],
+                  ExpansionTile(
+                    tilePadding: EdgeInsets.zero,
+                    childrenPadding: const EdgeInsets.only(top: 6),
+                    title: Text('Or paste text manually', style: text.bodySmall),
+                    children: [
+                      TextField(
+                        controller: _ytmHeadersCtrl,
+                        maxLines: 5,
+                        minLines: 3,
+                        decoration: const InputDecoration(
+                          labelText: 'Headers, cURL, or browser.json',
+                          alignLabelWithHint: true,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: FilledButton.tonal(
+                          onPressed: _busyYtm ? null : _saveYtmSession,
+                          child: const Text('Verify & Save'),
+                        ),
+                      ),
+                    ],
+                  ),
                 ],
               ),
             ),
@@ -476,19 +591,20 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
     );
   }
 
-  Widget _statusDot(bool ok) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-        decoration: BoxDecoration(
-          color: (ok ? TubeVaultTheme.okGreen : TubeVaultTheme.warnAmber).withValues(alpha: 0.16),
-          borderRadius: BorderRadius.circular(99),
-        ),
-        child: Text(
-          ok ? 'Connected' : 'Not set',
-          style: TextStyle(
-            fontSize: 11,
-            fontWeight: FontWeight.w700,
-            color: ok ? TubeVaultTheme.okGreen : TubeVaultTheme.warnAmber,
-          ),
-        ),
-      );
+  Widget _statusPill(BuildContext context, bool ok) {
+    final color = ok
+        ? TubeVaultTheme.statusOkColor(context)
+        : TubeVaultTheme.statusWarnColor(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(99),
+      ),
+      child: Text(
+        ok ? 'Connected' : 'Pending',
+        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: color),
+      ),
+    );
+  }
 }

@@ -88,6 +88,28 @@ class TubeVaultTheme {
           side: BorderSide(color: scheme.outlineVariant),
         ),
       ),
+      inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: scheme.surfaceContainerLowest,
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide(color: scheme.outlineVariant),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide(color: scheme.outlineVariant),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide(color: scheme.primary, width: 1.5),
+        ),
+      ),
     );
   }
+
+  static Color statusWarnColor(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark ? warnAmber : const Color(0xFF9A5B00);
+
+  static Color statusOkColor(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark ? okGreen : const Color(0xFF147A50);
 }
