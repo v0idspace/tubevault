@@ -36,9 +36,10 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
       _loginStatus = 'Opening sign-in window...';
     });
     try {
+      final hasSession = ref.read(accountProvider).value?.isConnected ?? false;
       final raw = await channel.invokeMapMethod<String, Object?>(
         'launchYtmLogin',
-        {'clearCookies': true},
+        {'clearCookies': !hasSession},
       );
       if (raw == null) {
         if (mounted) setState(() => _loginStatus = 'Sign-in cancelled.');
@@ -53,6 +54,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
         musicCookie: musicCookie,
         youtubeCookie: (raw['youtubeCookie'] as String?) ?? '',
         driveCookie: (raw['driveCookie'] as String?) ?? '',
+        driveApiKey: (raw['driveApiKey'] as String?) ?? '',
         ytmAuthUser: ((raw['authUser'] as String?) ?? '0').trim().isEmpty
             ? '0'
             : (raw['authUser'] as String).trim(),

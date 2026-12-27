@@ -10,6 +10,7 @@ import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
@@ -41,6 +42,8 @@ class YtmLoginActivity : Activity() {
         const val EXTRA_AUTH_USER = "auth_user"
         const val EXTRA_DRIVE_AUTH_USER = "drive_auth_user"
         const val EXTRA_USER_AGENT = "user_agent"
+        const val EXTRA_DRIVE_API_KEY = "drive_api_key"
+        const val EXTRA_DRIVE_API_HOST = "drive_api_host"
 
         private const val LOGIN_URL =
             "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmusic.youtube.com"
@@ -49,6 +52,7 @@ class YtmLoginActivity : Activity() {
         private const val DRIVE_ORIGIN = "https://drive.google.com"
         private const val DRIVE_URL = "https://drive.google.com/drive/my-drive"
         private const val HOP_TIMEOUT_MS = 4_000L
+        private const val DRIVE_HOP_TIMEOUT_MS = 9_000L
     }
 
     private enum class LoginStage {
@@ -73,6 +77,10 @@ class YtmLoginActivity : Activity() {
     private var visitorData: String = ""
     private var ytmAuthUser: String = "0"
     private var driveAuthUser: String = "0"
+    private var driveApiKey: String = ""
+    private var driveApiHost: String = ""
+    private var driveProbeCount = 0
+    private var drivePageFinished = false
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -195,6 +203,32 @@ class YtmLoginActivity : Activity() {
                 }
             }
 
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?,
+            ): WebResourceResponse? {
+                if (stage == LoginStage.HOP_DRIVE && request != null && driveApiKey.isEmpty() && driveProbeCount < 45) {
+                    val uri = request.url
+                    val host = uri.host?.lowercase().orEmpty()
+                    if (host.contains("clients6.google.com") || host.contains("googleapis.com")) {
+                        driveProbeCount++
+                        val key = try {
+                            uri.getQueryParameter("key").orEmpty()
+                        } catch (_: Exception) {
+                            ""
+                        }
+                        if (key.startsWith("AIzaSy")) {
+                            driveApiKey = key
+                            driveApiHost = host
+                            if (drivePageFinished) {
+                                mainHandler.postDelayed({ finishWithSession() }, 900)
+                            }
+                        }
+                    }
+                }
+                return null
+            }
+
             override fun onPageFinished(view: WebView, url: String?) {
                 super.onPageFinished(view, url)
                 val u = url.orEmpty()
@@ -211,11 +245,14 @@ class YtmLoginActivity : Activity() {
                     }
                     LoginStage.HOP_DRIVE -> {
                         if (u.startsWith("https://accounts.google.com") || u.contains("/challenge") || u.contains("consent.google.com")) {
-                            // Never hang or bypass auth/CAPTCHA checks on Drive; finish with YT login intact.
                             driveCookie = ""
                             finishWithSession()
                         } else if (u.startsWith(DRIVE_ORIGIN)) {
-                            captureDriveAndFinish()
+                            drivePageFinished = true
+                            driveCookie = CookieManager.getInstance().getCookie(DRIVE_ORIGIN).orEmpty()
+                            val match = Regex("/drive/u/(\\d+)").find(u)
+                            driveAuthUser = match?.groupValues?.get(1) ?: "0"
+                            mainHandler.postDelayed({ captureDriveAndFinish() }, 2_500)
                         }
                     }
                     else -> {}
@@ -309,8 +346,10 @@ class YtmLoginActivity : Activity() {
             return
         }
         stage = LoginStage.HOP_DRIVE
+        driveProbeCount = 0
+        drivePageFinished = false
         statusView?.text = "Capturing Google Drive backup session..."
-        scheduleHopTimeout {
+        scheduleHopTimeout(DRIVE_HOP_TIMEOUT_MS) {
             if (stage == LoginStage.HOP_DRIVE) {
                 driveCookie = CookieManager.getInstance().getCookie(DRIVE_ORIGIN).orEmpty()
                 finishWithSession()
@@ -334,11 +373,11 @@ class YtmLoginActivity : Activity() {
         finishWithSession()
     }
 
-    private fun scheduleHopTimeout(action: () -> Unit) {
+    private fun scheduleHopTimeout(timeoutMs: Long = HOP_TIMEOUT_MS, action: () -> Unit) {
         cancelHopTimeout()
         val r = Runnable { action() }
         hopTimeoutRunnable = r
-        mainHandler.postDelayed(r, HOP_TIMEOUT_MS)
+        mainHandler.postDelayed(r, timeoutMs)
     }
 
     private fun cancelHopTimeout() {
@@ -359,6 +398,8 @@ class YtmLoginActivity : Activity() {
             putExtra(EXTRA_AUTH_USER, ytmAuthUser)
             putExtra(EXTRA_DRIVE_AUTH_USER, driveAuthUser)
             putExtra(EXTRA_USER_AGENT, cleanUa)
+            putExtra(EXTRA_DRIVE_API_KEY, driveApiKey)
+            putExtra(EXTRA_DRIVE_API_HOST, driveApiHost)
         }
         setResult(RESULT_OK, data)
         destroyWebView()
@@ -374,6 +415,10 @@ class YtmLoginActivity : Activity() {
         visitorData = ""
         ytmAuthUser = "0"
         driveAuthUser = "0"
+        driveApiKey = ""
+        driveApiHost = ""
+        driveProbeCount = 0
+        drivePageFinished = false
         val cm = CookieManager.getInstance()
         cm.removeAllCookies {
             cm.flush()

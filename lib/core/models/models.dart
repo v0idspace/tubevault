@@ -566,6 +566,7 @@ class GoogleBrowserSession {
     required this.musicCookie,
     this.youtubeCookie = '',
     this.driveCookie = '',
+    this.driveApiKey = '',
     this.ytmAuthUser = '0',
     this.driveAuthUser = '0',
     this.origin = 'https://music.youtube.com',
@@ -580,6 +581,7 @@ class GoogleBrowserSession {
   final String musicCookie;
   final String youtubeCookie;
   final String driveCookie;
+  final String driveApiKey;
   final String ytmAuthUser;
   final String driveAuthUser;
   final String origin;
@@ -598,6 +600,7 @@ class GoogleBrowserSession {
     String? musicCookie,
     String? youtubeCookie,
     String? driveCookie,
+    String? driveApiKey,
     String? ytmAuthUser,
     String? driveAuthUser,
     String? origin,
@@ -609,6 +612,7 @@ class GoogleBrowserSession {
         musicCookie: musicCookie ?? this.musicCookie,
         youtubeCookie: youtubeCookie ?? this.youtubeCookie,
         driveCookie: driveCookie ?? this.driveCookie,
+        driveApiKey: driveApiKey ?? this.driveApiKey,
         ytmAuthUser: ytmAuthUser ?? this.ytmAuthUser,
         driveAuthUser: driveAuthUser ?? this.driveAuthUser,
         origin: origin ?? this.origin,
@@ -621,6 +625,7 @@ class GoogleBrowserSession {
         'musicCookie': musicCookie,
         'youtubeCookie': youtubeCookie,
         'driveCookie': driveCookie,
+        'driveApiKey': driveApiKey,
         'ytmAuthUser': ytmAuthUser,
         'driveAuthUser': driveAuthUser,
         'origin': origin,
@@ -637,6 +642,7 @@ class GoogleBrowserSession {
       musicCookie: music,
       youtubeCookie: (json['youtubeCookie'] as String?) ?? '',
       driveCookie: (json['driveCookie'] as String?) ?? '',
+      driveApiKey: (json['driveApiKey'] as String?) ?? '',
       ytmAuthUser: ytmUser.trim().isEmpty ? '0' : ytmUser.trim(),
       driveAuthUser: ((json['driveAuthUser'] as String?) ?? '0').trim().isEmpty
           ? '0'

@@ -43,10 +43,11 @@ There is no official Android or Windows app for bulk-uploading personal music fi
 ## Screenshots
 
 <p align="center">
-  <img src="docs/screenshots/playlists.png" alt="Playlists archive" width="23%" />
-  <img src="docs/screenshots/downed.png" alt="Downed videos detector" width="23%" />
-  <img src="docs/screenshots/upload.png" alt="YouTube Music uploader" width="23%" />
-  <img src="docs/screenshots/library.png" alt="Cloud uploads library" width="23%" />
+  <img src="docs/screenshots/playlists.png" alt="Playlists archive" width="19%" />
+  <img src="docs/screenshots/downed.png" alt="Downed videos detector" width="19%" />
+  <img src="docs/screenshots/upload.png" alt="YouTube Music uploader" width="19%" />
+  <img src="docs/screenshots/library.png" alt="Cloud uploads library" width="19%" />
+  <img src="docs/screenshots/accounts.png" alt="Account and Drive backup" width="19%" />
 </p>
 
 ---
@@ -56,7 +57,7 @@ There is no official Android or Windows app for bulk-uploading personal music fi
 1. **Sign in once** (Android uses a built-in login screen; Windows uses pasted browser headers or `browser.json` — zero WebView overhead during daily use).
 2. **Sync playlists** to save metadata + thumbnails locally into SQLite and `Downloads/TubeVault/tubevault-archive.tvault.zip`.
 3. **Upload music** directly from your device to your private YouTube Music library.
-4. **Move between devices** by sharing/importing the `.tvault.zip` file — or enable optional Google Drive backend sync *(experimental; see [docs/DRIVE_INTERNAL_API.md](docs/DRIVE_INTERNAL_API.md))*.
+4. **Move between devices** by sharing/importing the `.tvault.zip` file — or enable built-in **Google Drive sync** powered by the same single login *(verified live on Android; see [docs/DRIVE_INTERNAL_API.md](docs/DRIVE_INTERNAL_API.md))*.
 
 > **No developer keys required:** Anyone can install, fork, or compile TubeVault with zero Google Cloud project, zero OAuth client JSON, zero Firebase setup, and no 100-user testing cap.
 

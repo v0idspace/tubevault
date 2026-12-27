@@ -473,6 +473,7 @@ class MainActivity : FlutterActivity() {
                             "cookie" to (data.getStringExtra(YtmLoginActivity.EXTRA_COOKIE) ?: ""),
                             "youtubeCookie" to (data.getStringExtra(YtmLoginActivity.EXTRA_YOUTUBE_COOKIE) ?: ""),
                             "driveCookie" to (data.getStringExtra(YtmLoginActivity.EXTRA_DRIVE_COOKIE) ?: ""),
+                            "driveApiKey" to (data.getStringExtra(YtmLoginActivity.EXTRA_DRIVE_API_KEY) ?: ""),
                             "visitorId" to (data.getStringExtra(YtmLoginActivity.EXTRA_VISITOR_DATA) ?: ""),
                             "authUser" to (data.getStringExtra(YtmLoginActivity.EXTRA_AUTH_USER) ?: "0"),
                             "driveAuthUser" to (data.getStringExtra(YtmLoginActivity.EXTRA_DRIVE_AUTH_USER) ?: "0"),

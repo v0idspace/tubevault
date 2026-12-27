@@ -43,6 +43,24 @@ class DriveWebClient {
   /// keeping all unique candidates in case multiple Google keys appear in HTML.
   Future<bool> refreshConfig(GoogleBrowserSession session) async {
     if (!session.hasDrive) return false;
+    final seeded = session.driveApiKey.trim();
+    if (seeded.isNotEmpty) {
+      // Put the live WebView-captured Drive API key at index 0 immediately!
+      if (_apiKeyCandidates.isEmpty) {
+        _apiKeyCandidates = [seeded];
+        _apiKeyIndex = 0;
+        _apiKey = seeded;
+        _lastConfigDiag = 'webview-captured key';
+        return true;
+      }
+      if (!_apiKeyCandidates.contains(seeded)) {
+        _apiKeyCandidates = [seeded, ..._apiKeyCandidates];
+        _apiKeyIndex = 0;
+        _apiKey = seeded;
+        _lastConfigDiag = 'webview-captured key + html';
+        return true;
+      }
+    }
     final urls = [
       '$_origin/drive/u/${session.driveAuthUser}/my-drive',
       '$_origin/drive/u/${session.driveAuthUser}/home',
@@ -67,10 +85,14 @@ class DriveWebClient {
         final finalHost = resp.request?.url.host ?? '';
         final found = _extractApiKeysFromHtml(body);
         if (resp.statusCode == 200 && found.isNotEmpty) {
-          _apiKeyCandidates = found;
+          final merged = <String>[
+            if (seeded.isNotEmpty) seeded,
+            ...found.where((k) => k != seeded),
+          ];
+          _apiKeyCandidates = merged;
           _apiKeyIndex = 0;
-          _apiKey = found.first;
-          _lastConfigDiag = 'ok (${found.length} key(s), host=$finalHost)';
+          _apiKey = merged.first;
+          _lastConfigDiag = 'ok (${merged.length} key(s), host=$finalHost)';
           return true;
         }
         final isLogin = finalHost.contains('accounts.google.com') ||

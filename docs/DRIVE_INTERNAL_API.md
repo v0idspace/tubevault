@@ -1,11 +1,13 @@
 # Google Drive Internal Web API (`v2internal`)
 
-> **Verification Status — Live Capture Needed (2026-12-28 finding):**
-> On Xiaomi 12, TubeVault's one-login captured all three cookie jars (`Playlists` ✅, `YT Music` ✅, `Drive` ✅) and built `Download/TubeVault/tubevault-archive.tvault.zip` (`39.5 MB`).
-> During live `Sync Drive Now` testing:
-> 1. Fixed `HashUtils.buildSapisidHash()` so `SAPISIDHASH`, `SAPISID1PHASH`, and `SAPISID3PHASH` each sign with their own cookie (`SAPISID`, `__Secure-1PAPISID`, `__Secure-3PAPISID`).
-> 2. Fixed `DriveWebClient.refreshConfig()` to use a Desktop UA and avoid false-positive login detection on signed-in `my-drive` HTML (which contains `"accounts.google.com/ServiceLogin"` in the account-switcher menu).
-> 3. **Remaining blocker:** All **8** `AIzaSy...` keys embedded directly in `my-drive` initial HTML returned `403 accessNotConfigured` on `clients6.google.com/drive/v2internal/files` (those 8 belong to companion widgets, not Drive API). Modern Drive Web either loads its `v2internal` key dynamically from a JS bundle or routes calls through `drivefrontend-pa.clients6.google.com` (`/v1/items:*`). Capture one live request from Chrome DevTools on `drive.google.com` to confirm the exact host + key + headers.
+> **Verification Status — Verified Live on Android (2026-12-28):**
+> Verified end-to-end on Xiaomi 12 (`Android 14`): one-login captured `Playlists`, `YT Music`, `Drive` cookies, **and** Drive's dynamic 39-char web API key via `YtmLoginActivity.shouldInterceptRequest()` (intercepting `drivefrontend-pa.clients6.google.com/v1/apps:list?key=...`).
+> That exact key unlocked **`clients6.google.com/drive/v2internal/files`** and **`/upload/drive/v2internal/files?uploadType=resumable`** immediately — creating `TubeVault/` and uploading **`tubevault-archive.tvault.zip` (`39.5 MB`)** with zero OAuth and zero UI scraping.
+>
+> Key fixes discovered during live verification:
+> 1. **`HashUtils.buildSapisidHash()`** must sign `SAPISIDHASH`, `SAPISID1PHASH`, and `SAPISID3PHASH` with their own distinct cookies (`SAPISID`, `__Secure-1PAPISID`, `__Secure-3PAPISID`).
+> 2. **Drive's `v2internal` API key is loaded dynamically by JS**, not present in `my-drive` initial HTML (all 8 inline `AIzaSy...` keys in HTML returned `403 accessNotConfigured`). `YtmLoginActivity` now captures it silently during `HOP_DRIVE` and stores it in `GoogleBrowserSession.driveApiKey`.
+> 3. **HTML scrape fallback (`DriveWebClient.refreshConfig`)** still runs for desktop sessions where `driveApiKey` is empty, using a Desktop UA and matching `AIzaSy...` before checking redirect host/sign-in title (signed-in `my-drive` HTML contains `"accounts.google.com/ServiceLogin"` in the account-switcher menu).
 
 ## Why Web Backend (`v2internal`) Instead of Drive App API or OAuth?
 - **Official Drive REST API v3** requires Google Cloud OAuth consent verification (or 100-test-user cap + 7-day token expiry).
