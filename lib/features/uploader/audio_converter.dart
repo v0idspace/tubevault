@@ -63,10 +63,10 @@ class AudioConverterService {
     final tmpDir = await getTemporaryDirectory();
     final stem = p.basenameWithoutExtension(inputFile.path);
     final safeStem = stem.replaceAll(RegExp(r'[<>:"/\\|?*]'), '_');
-    final outPath = p.join(
-      tmpDir.path,
-      '${safeStem}_${DateTime.now().millisecondsSinceEpoch}.m4a',
-    );
+    // Put converted file inside a unique subfolder so the filename itself has no timestamp suffix.
+    final jobDir = Directory(p.join(tmpDir.path, 'conv_${DateTime.now().microsecondsSinceEpoch}'));
+    await jobDir.create(recursive: true);
+    final outPath = p.join(jobDir.path, '$safeStem.m4a');
 
     if (Platform.isAndroid) {
       final result = await _channel.invokeMethod<String>('convertToM4a', {

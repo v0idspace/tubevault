@@ -166,13 +166,15 @@ object AndroidMediaScanner {
         return results
     }
 
-    /** Copies a `content://` URI to a temporary cache file so Dart can stream/hash/convert it. */
+    /** Copies a `content://` URI to a temporary cache file preserving the exact clean filename. */
     fun copyUriToTempFile(context: Context, uriString: String, fileName: String): String {
         val uri = Uri.parse(uriString)
         val safeName = fileName.replace(Regex("[<>:\"/\\\\|?*]"), "_").ifBlank { "audio_tmp" }
-        val tmpDir = File(context.cacheDir, "saf_stage")
+        // Use a unique subfolder instead of prefixing the filename so YouTube Music
+        // never shows a timestamp prefix when an untagged song falls back to filename.
+        val tmpDir = File(context.cacheDir, "saf_stage/${System.nanoTime()}")
         tmpDir.mkdirs()
-        val dest = File(tmpDir, "${System.currentTimeMillis()}_$safeName")
+        val dest = File(tmpDir, safeName)
         context.contentResolver.openInputStream(uri)?.use { input ->
             FileOutputStream(dest).use { output ->
                 input.copyTo(output, bufferSize = 64 * 1024)

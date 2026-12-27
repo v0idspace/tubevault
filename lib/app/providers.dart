@@ -30,6 +30,10 @@ Future<void> cleanupOrphanedTempFiles() async {
         try {
           await entity.delete();
         } catch (_) {}
+      } else if (entity is Directory && p.basename(entity.path).startsWith('conv_')) {
+        try {
+          await entity.delete(recursive: true);
+        } catch (_) {}
       }
     }
     final safStage = Directory(p.join(tmp.path, 'saf_stage'));
@@ -879,14 +883,22 @@ class UploadQueueController extends Notifier<UploadQueueState> {
             ),
           );
         } finally {
-          if (tempConverted != null && await tempConverted.exists()) {
+          if (tempConverted != null) {
             try {
-              await tempConverted.delete();
+              if (await tempConverted.exists()) await tempConverted.delete();
+              final parent = tempConverted.parent;
+              if (p.basename(parent.path).startsWith('conv_') && await parent.exists()) {
+                await parent.delete(recursive: true);
+              }
             } catch (_) {}
           }
-          if (tempStaged != null && await tempStaged.exists()) {
+          if (tempStaged != null) {
             try {
-              await tempStaged.delete();
+              if (await tempStaged.exists()) await tempStaged.delete();
+              final parent = tempStaged.parent;
+              if (parent.parent.path.endsWith('saf_stage') && await parent.exists()) {
+                await parent.delete(recursive: true);
+              }
             } catch (_) {}
           }
         }
