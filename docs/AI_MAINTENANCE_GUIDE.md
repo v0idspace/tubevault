@@ -1,6 +1,12 @@
-# AI & Future Maintainer Troubleshooting Guide
+# AI & Future Maintainer Troubleshooting Guide (v2.0)
 
-If YouTube, Google Auth, or Android changes something in 2–3 years, point your coding agent directly to this file alongside `docs/ARCHITECTURE.md` and the knowledge graph in `graphify-out/` (`GRAPH_REPORT.md` / `graph.json` — **1,037 nodes, 1,484 edges, 50 communities**).
+If YouTube, Google Drive, or Android changes something in 2–3 years, point your coding agent directly to this file alongside:
+- [docs/ARCHITECTURE.md](ARCHITECTURE.md)
+- [docs/ARCHIVE_FORMAT.md](ARCHIVE_FORMAT.md)
+- [docs/DRIVE_INTERNAL_API.md](DRIVE_INTERNAL_API.md)
+- `graphify-out/GRAPH_REPORT.md` & `graphify-out/graph.json`
+
+> **Legacy v1.x:** OAuth/Firestore/Data API v3 code is preserved at tag `v1.0.0` / branch `release/v1.x` and completely removed from `main`.
 
 ---
 
@@ -8,34 +14,35 @@ If YouTube, Google Auth, or Android changes something in 2–3 years, point your
 
 | Symptom | Most Likely Cause | Where to Look & Fix |
 | :--- | :--- | :--- |
-| **"This browser or app may not be secure"** during In-App YT Music Login | Google updated WebView / Client Hints checks or UA stripping rules | `android/.../YtmLoginActivity.kt`. Ensure `WebSettings.getDefaultUserAgent(this)` is used and only `; wv` / `Version/X.X ` are stripped. Check active forks of `Metrolist`, `Echo-Music`, or `LastWave-Native` for updated `LoginScreen.kt` patterns. |
-| **Uploads fail with `401` / `403`** | Expired browser cookies OR `SAPISIDHASH` format changed (e.g., appended `_u`, `SAPISID1PHASH`, or `SAPISID3PHASH`) | Capture one live upload on `music.youtube.com` using Chrome DevTools HAR or `kalil0321/reverse-api-engineer`. Compare headers against `lib/core/utils/hash_utils.dart` and `lib/features/uploader/ytm_upload_client.dart`. |
-| **Uploads fail with `400` or missing `X-Goog-Upload-URL`** | YouTube changed upload URL query params, `filename=` encoding, or `X-Goog-Upload-*` protocol headers | Inspect latest `sigma67/ytmusicapi` `ytmusicapi/mixins/uploads.py`. Update `uploadSong()` in `ytm_upload_client.dart`. |
-| **Cloud Library tab is empty / Cloud Scan finds 0 songs** | YouTube rotated the InnerTube web API key (`AIzaSy...`), `clientVersion`, or `musicShelfRenderer` JSON path | `YtmLibraryClient.refreshClientConfig()` auto-heals rotated `INNERTUBE_API_KEY` / `INNERTUBE_CLIENT_VERSION` / `VISITOR_DATA` once per fetch from `music.youtube.com` HTML. If still broken, compare against `sigma67/ytmusicapi` `constants.py` (`YTM_PARAMS_KEY`), `mixins/uploads.py`, and `parsers/uploads.py`. Update `lib/features/uploader/ytm_library_client.dart`. |
-| **Step 2 Firestore creation returns `403` / `404`** | New GCP project IAM / `serviceusage` propagation lag, OR Cloud Resource Manager ToS not accepted once | `lib/features/archiver/firestore_rest_client.dart` already polls `:enable` LRO and retries `createDatabase` 6×. Fallback: tap `Find My Projects` and pick an already-active Firebase project, or create Firestore once in Firebase Console. |
-| **Google OAuth sign-in says "Access blocked" or expires after 7 days** | OAuth Consent Screen is in **Testing** mode (100 test-user cap + 7-day refresh token expiry) | Either add the user's Gmail under *Google Auth Platform → Audience → Test users*, submit the app for Google OAuth Verification (requires privacy policy + demo video), **or** have each user import their own free Desktop OAuth JSON (`Import OAuth JSON` under Advanced). |
-| **Gradle download hangs on Windows** | Java tries IPv6 before IPv4 | Set `$env:JAVA_TOOL_OPTIONS = "-Djava.net.preferIPv4Stack=true"` before running `flutter build apk`. |
-| **JDK 17 `lintVitalAnalyzeRelease` crashes with `List.removeLast()`** | Newer AndroidX/plugin Javadoc triggers an AGP lint bug on JDK 17 (missing JDK 21 `SequencedCollection`) | Upgrade JDK to 21, OR scope-disable `lintVitalAnalyzeRelease` only for the offending library subproject in `android/build.gradle.kts`. |
-| **Folder scan misses a file on Android** | File extension not in whitelist, or MediaStore hasn't indexed newly copied files | Check `audioExtensions` in `android/.../AndroidMediaScanner.kt` and `AudioConverterService.convertibleExtensions` in `audio_converter.dart`. |
-| **Converted `.m4a` fails on unusual `.wav`** | Exotic WAV codec (ADPCM, GSM, >48 kHz multi-channel) unsupported by device's `MediaExtractor`/`MediaCodec` | Inspect `android/.../AudioConverter.kt` (`normalizeToPcm16`). Test with `adb logcat -d *:E`. |
+| **"This browser or app may not be secure"** during Android login | Google changed WebView / Client Hints checks or UA stripping | `android/.../YtmLoginActivity.kt`. Ensure `WebSettings.getDefaultUserAgent(this)` is kept and only `; wv` and `Version/X.X ` are stripped. Check forks of `Metrolist` / `Echo-Music` for updated login patterns. |
+| **Playlists sync empty or returns `400`/`403`** | YouTube rotated `INNERTUBE_API_KEY`, `clientVersion`, or `FEplaylist_aggregation` / `playlistVideoRenderer` JSON shape | `InnertubePlaylistClient.refreshConfig()` auto-heals keys once from `www.youtube.com` / `music.youtube.com` HTML. If parsers drift, compare live `/youtubei/v1/browse` & `/player` responses against `lib/features/archiver/innertube_playlist_client.dart`. |
+| **Google Drive sync fails (`401`/`403`/HTML/`400`)** | Undocumented `v2internal` schema/header rotation, missing `OSID` cookie, or bot challenge | Read [docs/DRIVE_INTERNAL_API.md](DRIVE_INTERNAL_API.md), capture one live HAR from `drive.google.com`, and update `lib/features/archiver/drive_web_client.dart`. Local `Downloads/TubeVault/tubevault-archive.tvault.zip` remains unaffected. |
+| **YT Music uploads fail with `401`/`403`** | Expired cookies or changed `SAPISIDHASH` format | Compare headers against `lib/core/utils/hash_utils.dart` and `lib/features/uploader/ytm_upload_client.dart`. |
+| **YT Music uploads fail with `400` or missing `X-Goog-Upload-URL`** | Upstream upload protocol headers or `filename=` changed | Inspect latest `sigma67/ytmusicapi` `ytmusicapi/mixins/uploads.py`. |
+| **Transient HTTP `503` upload spikes** | YouTube backend throttling/flakiness during bulk uploads | `YtmUploadClient` already retries `6×` with exponential backoff + jitter (`0–3 s`) and honors `429 Retry-After`. |
+| **Cloud Library scan finds 0 songs** | Rotated InnerTube key or changed `FEmusic_library_privately_owned_tracks` continuation shape | Check `lib/features/uploader/ytm_library_client.dart` (note: continuations on page 2+ must NOT resend `browseId`!). |
+| **`Invalid argument(s): object is unsendable` crash** | Someone added an inline `Isolate.run(() => ...)` inside a Riverpod controller/class method | Move it to a top-level function taking only plain strings/primitives/DTOs (see `copyAudioTagsInBackground`, `sha256FileInBackground`, `processThumbnailInBackground`, `buildArchiveZipInBackground`). |
+| **Archive overwrite fails after app reinstall on Android 11+** | Scoped storage revoked ownership of existing `Download/TubeVault/tubevault-archive.tvault.zip` | `MainActivity.kt` catches `SecurityException` and launches `MediaStore.createWriteRequest()` (`RecoverableSecurityException` on API 29). |
+| **Gradle download hangs on Windows** | Java tries IPv6 before IPv4 | Set `$env:JAVA_TOOL_OPTIONS = "-Djava.net.preferIPv4Stack=true"` before `flutter build apk`. |
+| **Folder scan misses a track or includes ringtones** | Extension filter or bulk music threshold | Check `audioExtensions` in `AndroidMediaScanner.kt`, `convertibleExtensions` in `audio_converter.dart`, and `UploadQueueController.passesMusicFilter()` (`>= 500 KB` & `> 45 s`). |
 
 ---
 
-## Re-Verifying Private YouTube Music Endpoints
+## Re-Verifying Private Endpoints
 
-Whenever YouTube changes its private web API:
-1. Log into `https://music.youtube.com` in Chrome on desktop.
-2. Open **DevTools (`F12`) → Network**, enable **Preserve log**, and upload a single tiny `.mp3` (or browse `/library/uploaded_songs`).
-   - *Automated alternative:* run [`kalil0321/reverse-api-engineer`](https://github.com/kalil0321/reverse-api-engineer) against `music.youtube.com` in agent/manual mode to produce a fresh typed client diff.
-3. Also check [`sigma67/ytmusicapi`](https://github.com/sigma67/ytmusicapi) (`ytmusicapi/mixins/uploads.py`, `constants.py`, `helpers.py`, `parsers/uploads.py`).
-4. Strip ALL personal cookies/tokens before committing any notes or test fixtures!
+1. Sign into `www.youtube.com`, `music.youtube.com`, or `drive.google.com` in desktop Chrome.
+2. Open **DevTools (`F12`) → Network → Preserve log** and perform the action once.
+   - *Automated option:* [`kalil0321/reverse-api-engineer`](https://github.com/kalil0321/reverse-api-engineer) generates typed diffs from captured sessions.
+3. Also cross-check [`sigma67/ytmusicapi`](https://github.com/sigma67/ytmusicapi) for YT Music upload/library changes.
+4. **Never commit** captured cookies, HAR files, personal tokens, or personal Drive file IDs.
 
 ---
 
-## Important Design Invariants (Do Not Break!)
+## Critical Invariants (Do Not Break!)
 
-1. **Tombstone Protection (`sync_engine.dart`):** Never overwrite archived video `title`, `description`, `channelTitle`, `publishedAt`, or `thumbnailSha256` when YouTube reports `"Deleted video"`, `"Private video"`, or drops the item from `videos.list` / `playlistItems.list`.
-2. **Separated Firestore Thumbnails:** Always keep raw `bytesValue` images in `playlists/{playlistId}/thumbnails/{videoId}`, **never** embedded inside `videos/{videoId}`.
-3. **Original File Safety (`providers.dart`):** Never modify or delete user audio files. Hash the **original** file before transcoding so SHA-256 deduplication prevents re-converting already-uploaded tracks. Clean up both `tempConverted` and `tempStaged` in `finally` blocks AND on app startup.
-4. **Live Queue Toggling (`providers.dart`):** Inside `startQueue()`, always re-read `state.items[i]` before starting each track so unchecking a song mid-batch skips it immediately.
-5. **No Secrets in Git:** Keep `client_secret_*.json` strictly in GitHub Actions Secrets (`GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`) or local `--dart-define` flags.
+1. **Tombstone Protection (`sync_engine.dart`, `local_db.dart`):** Never overwrite rich archived video metadata with `"Deleted video"`, `"Private video"`, unplayable stubs, or older empty backups.
+2. **Privacy of `upload_history.file_path` (`local_db.dart`, `archive_service.dart`):** Always strip `file_path` on archive export, never import foreign `file_path` values, and preserve local `file_path` via `ConflictAlgorithm.ignore`.
+3. **Pre-Flight Zip Validation (`archive_service.dart`):** Never extract into `thumbs/` or merge into SQLite until symlinks, zip-slip paths, header sizes, actual extracted sizes, `manifest.json` (`schemaVersion == 1`), and item counts all pass.
+4. **Drive Isolation (`providers.dart`):** Drive sync failures must never block or cancel YT Music uploads, cloud dedup, or local SQLite/`Downloads/TubeVault/` archiving.
+5. **Single Login Preservation (`YtmLoginActivity.kt`):** Once `musicCookie` + `SAPISID` are captured, timeouts/challenges/crashes/back-press during YouTube or Drive hops still return `RESULT_OK`.
+6. **Original Audio Safety:** Never modify or delete user audio files; delete temp converted/staged files in `finally` blocks and on startup.

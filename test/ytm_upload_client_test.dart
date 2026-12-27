@@ -23,9 +23,9 @@ void main() {
     }
   });
 
-  const testAuth = YtmBrowserAuth(
-    cookie: 'SID=1; __Secure-3PAPISID=test_sapisid_val',
-    authUser: '0',
+  const testAuth = GoogleBrowserSession(
+    musicCookie: 'SID=1; __Secure-3PAPISID=test_sapisid_val',
+    ytmAuthUser: '0',
   );
 
   test('rejects unsupported .wav format without making network requests', () async {

@@ -1,11 +1,13 @@
-# TubeVault — Technical Architecture
+# TubeVault v2.0 — Technical Architecture
 
-> **Audience:** Developers and AI coding agents maintaining or updating TubeVault years from now.
+> **Audience:** Developers and AI coding agents maintaining TubeVault years from now.
+> **Legacy v1.x:** Frozen at Git tag `v1.0.0` / branch `release/v1.x` (OAuth + Data API v3 + Firestore).
 
-TubeVault is a native Flutter application targeting **Android** and **Windows** (Linux scaffolding is disabled in the default build config to minimize CI cost). It performs two jobs without embedding a WebView during normal app operation:
+TubeVault v2.0 ("One Login, Zero Limits") is a native Flutter application targeting **Android** and **Windows** (Linux disabled). It replaces mandatory OAuth client secrets, Firebase/Firestore, and YouTube Data API v3 quotas with **one single browser-session login** (`GoogleBrowserSession`) powering:
 
-1. **YouTube Playlist Archiver & Downed-Video Detector** — archives playlist metadata and raw **640×480 JPEG thumbnail bytes** into the user's own free-tier **Firebase Cloud Firestore (Spark plan)** via REST API so copyright-struck, deleted, private, region-blocked, or removed songs remain searchable with intact descriptions, URLs, and thumbnails.
-2. **YouTube Music Local Library Uploader** — streams local audio directly to `music.youtube.com`'s private upload endpoint, with native Android hardware transcoding (`MediaCodec` + `MediaMuxer`) and desktop `ffmpeg` fallback to convert unsupported formats (e.g., `.wav`, `.aiff`, `.opus`, `.aac`, `.amr`) into **320 kbps AAC-LC `.m4a`**.
+1. **YouTube Playlist Archiver & Downed-Video Detector** via YouTube's internal **InnerTube API** (`WEB` + `WEB_REMIX`), stored locally in **SQLite + `thumbs/`**.
+2. **Portable Single Rolling Archive (`tubevault-archive.tvault.zip`)** exported atomically to `Downloads/TubeVault/`, with optional **Google Drive Web Backend Sync** (`clients6.google.com/drive/v2internal`, zero UI scraping).
+3. **YouTube Music Local Library Uploader** — completely decoupled from Drive sync, preserving every v1.0.x performance optimization.
 
 ---
 
@@ -14,46 +16,91 @@ TubeVault is a native Flutter application targeting **Android** and **Windows** 
 ```mermaid
 flowchart TB
     subgraph UI["Flutter Material 3 UI (Adaptive Bar / Rail)"]
-        P["PlaylistsScreen"]
-        PB["PlaylistBrowserScreen"]
+        P["PlaylistsScreen (Archive Strip)"]
+        PB["PlaylistBrowserScreen (Deep Refresh)"]
         D["DownedScreen"]
-        U["UploaderScreen (Queue, Cloud Match, Smart Scroll)"]
+        U["UploaderScreen (Queue, Cloud Match, WakeLock)"]
         CL["CloudLibraryScreen"]
-        A["AuthScreen (1-2-3 Setup)"]
+        A["AuthScreen (One Login + Backup Card)"]
     end
 
     subgraph State["Riverpod 3 Controllers (lib/app/providers.dart)"]
         AC["AccountController"]
         SC["SyncController"]
+        AR["ArchiveController (FIFO Mutex)"]
         UQ["UploadQueueController"]
     end
 
     subgraph Core["Pure-Dart Services"]
-        OA["GoogleOAuthService (PKCE Loopback)"]
-        YT["YouTubeApiClient (Data API v3)"]
-        FS["FirestoreRestClient (bytesValue + LRO Poll)"]
-        TP["ThumbnailProcessor (Isolate 640x480 JPEG)"]
-        SE["SyncEngine (Tombstone-Safe Reconciliation)"]
-        YUP["YtmUploadClient (2-Step Resumable)"]
-        YLIB["YtmLibraryClient (Browse + Delete)"]
+        IT["InnertubePlaylistClient (WEB + WEB_REMIX)"]
+        TP["ThumbnailProcessor (Top-level Isolate 640x480)"]
+        SE["SyncEngine (Pure SQLite + Tombstones)"]
+        AS["ArchiveService (Streaming ZIP + Pre-flight)"]
+        DV["DriveWebClient (v2internal Resumable)"]
+        YUP["YtmUploadClient (2-Step Resumable, 6x Retry)"]
+        YLIB["YtmLibraryClient (Browse + Delete + Match)"]
+        HU["HashUtils (Shared SAPISIDHASH / 1P / 3P)"]
         HP["HeaderParser (Headers / cURL / browser.json)"]
-        DB["LocalDb (SQLite / sqflite_common_ffi)"]
-        TC["ThumbCache (disk JPEG cache)"]
-        SS["SecureStore (flutter_secure_storage)"]
+        DB["LocalDb (SQLite v1 + importMerge)"]
+        TC["ThumbCache (thumbs/<videoId>_<sha12>.jpg)"]
+        SS["SecureStore (v1 -> v2 Auto-Migration)"]
     end
 
     subgraph Native["Android Native Bridges (Kotlin)"]
-        YLA["YtmLoginActivity (Real UA WebView -> CookieManager)"]
-        CONV["AudioConverter (MediaExtractor + MediaCodec + MediaMuxer)"]
-        MS["AndroidMediaScanner (SAF Tree + MediaStore)"]
+        YLA["YtmLoginActivity (State Machine)"]
+        CONV["AudioConverter (4x Pool, Zero-Copy MediaCodec)"]
+        MS["AndroidMediaScanner (6x IO, POSIX, BoringSSL SHA-256)"]
+        ARC["MediaStore.Downloads + FileProvider"]
         WL["WindowManager FLAG_KEEP_SCREEN_ON"]
     end
 
     UI --> State
-    State --> Core
-    U --> Native
-    A --> YLA
+    AC --> SS
+    AC --> YLA
+    SC --> SE
+    SC --> AR
+    SE --> IT
+    SE --> TP
+    SE --> DB
+    SE --> TC
+    AR --> AS
+    AR --> DV
+    AS --> DB
+    AS --> TC
+    AS --> ARC
+    UQ --> YUP
+    UQ --> YLIB
+    UQ --> CONV
+    UQ --> MS
+    UQ --> WL
+    IT --> HU
+    DV --> HU
+    YUP --> HU
+    YLIB --> HU
 ```
+
+---
+
+## Single-Login State Machine (`YtmLoginActivity.kt`)
+
+`YtmLoginActivity` avoids Google's `"This browser or app may not be secure"` WebView block by preserving the device's real Chrome User-Agent (`WebSettings.getDefaultUserAgent(this)`) and stripping only `; wv` and `Version/X.X `.
+
+```mermaid
+stateDiagram-v2
+    [*] --> IDLE_LOGIN
+    IDLE_LOGIN --> CAPTURING_MUSIC : music.youtube.com + SAPISID cookie
+    CAPTURING_MUSIC --> HOP_YOUTUBE : read VISITOR_DATA & SESSION_INDEX
+    HOP_YOUTUBE --> HOP_DRIVE : www.youtube.com loaded OR 4s timeout
+    HOP_DRIVE --> DONE : drive.google.com loaded OR 4s timeout OR challenge/accounts redirect
+    CAPTURING_MUSIC --> DONE : back-press / render crash (keeps musicCookie!)
+    HOP_YOUTUBE --> DONE : back-press / render crash (keeps musicCookie!)
+    HOP_DRIVE --> DONE : back-press / render crash (keeps musicCookie!)
+    DONE --> [*] : RESULT_OK with musicCookie, youtubeCookie, driveCookie
+```
+
+Key resilience rule: once `musicCookie` + `SAPISID` are captured, **no** timeout, redirect, CAPTCHA, WebView crash (`onRenderProcessGone`), or back-press during the YouTube/Drive hops can hang or cancel the login. `driveCookie` is left blank and YT Music + Playlists work immediately.
+
+On Windows (zero WebView2), `AuthScreen` uses **Paste & Verify / Import `browser.json`** plus an optional **Attach Drive Cookies** action (`HeaderParser.attachDriveHeaders`).
 
 ---
 
@@ -61,27 +108,26 @@ flowchart TB
 
 | Path | Responsibility |
 | :--- | :--- |
-| `lib/main.dart` | Entrypoint, startup orphan temp cleanup, adaptive `NavigationBar` (phone) / `NavigationRail` (desktop). |
-| `lib/app/theme.dart` | Light & Dark Material 3 themes (`ThemeMode.system`), accessible contrast helpers `statusWarnColor`/`statusOkColor`. |
-| `lib/app/providers.dart` | All Riverpod 3 providers, `AccountController`, `SyncController`, `UploadQueueController` (cloud matching, live checkbox toggling, batch counter, WakeLock, temp cleanup). |
-| `lib/core/models/models.dart` | Immutable models (`PlaylistSnapshot`, `VideoSnapshot`, `VideoStatus`, `ThumbnailAsset`, `UploadItem`, `CloudUploadedTrack`, `OAuthCredentials`, `YtmBrowserAuth`). |
-| `lib/core/storage/secure_store.dart` | Encrypted storage (`Android Keystore` / `Windows Credential Manager`). Reads optional `--dart-define` defaults `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `FIREBASE_PROJECT_ID`. |
-| `lib/core/storage/local_db.dart` | Offline SQLite cache (`playlists`, `videos`, `upload_history` SHA-256 ledger). Uses `sqflite_common_ffi` on Windows/Linux. |
-| `lib/core/storage/thumb_cache.dart` | Disk cache (`<appSupport>/thumbs/<videoId>_<sha12>.jpg`) preventing repeated Firestore egress. |
-| `lib/core/utils/hash_utils.dart` | `SAPISIDHASH` header generation (SHA-1) & streaming file SHA-256. |
-| `lib/core/utils/header_parser.dart` | Parses raw Firefox/Chrome headers, Chrome multi-line `Header:\nValue`, `Copy as cURL` (bash/cmd/PowerShell including `-b`), and `ytmusicapi` `browser.json`. |
-| `lib/features/auth/google_oauth_service.dart` | System-browser **OAuth 2.0 + PKCE (`S256`)** via ephemeral `127.0.0.1:<port>/callback` server; auto-refreshes expired tokens; supports manual Bearer paste fallback. |
-| `lib/features/archiver/youtube_api_client.dart` | `playlists.list`, `playlistItems.list`, batched `videos.list` (50 IDs/call — ~41 quota units per 1,000 videos; no comments). |
-| `lib/features/archiver/firestore_rest_client.dart` | Firestore REST v1 client + GCP/Firebase project discovery & provisioning (`cloudresourcemanager` → `firebase:addFirebase` → `serviceusage:enable` LRO polling → `databases.create` with propagation retry). |
-| `lib/features/archiver/thumbnail_processor.dart` | Downloads best candidate (`sddefault` → `hqdefault` → `mqdefault`) and resizes/compresses inside a Dart `Isolate.run` to max `640×480` JPEG (q=78), discarding 120×90 placeholders. |
-| `lib/features/archiver/sync_engine.dart` | Pure reconciliation invariant: **NEVER overwrites** archived `title`, `description`, `channelTitle`, `publishedAt`, `viewCount`, or thumbnail when a video turns into `"Deleted video"`, `"Private video"`, missing from `videos.list`, region-blocked, or removed from playlist. |
-| `lib/features/uploader/ytm_upload_client.dart` | Pure-Dart streaming port of `sigma67/ytmusicapi` `upload_song()`. Handles `409` dedup, `408/502/503/504` exponential retry, and `401/403` immediate pause. |
-| `lib/features/uploader/ytm_library_client.dart` | Unlimited-pagination fetch of `FEmusic_library_privately_owned_tracks`, `music/delete_privately_owned_entity`, and normalized cross-device duplicate matching. |
-| `lib/features/uploader/audio_converter.dart` | Dispatches transcoding to Android `MediaCodec` MethodChannel or desktop `ffmpeg` CLI (`-c:a aac -b:a 320k -movflags +faststart`). |
-| `lib/features/uploader/media_scanner_service.dart` | Dart wrapper for Android SAF recursive tree scan, `MediaStore.Audio` scan, and on-demand `content://` staging. |
-| `android/.../YtmLoginActivity.kt` | One-time Android login Activity preserving the device's real Chrome UA (stripping only `; wv` & `Version/X.X `), reading all cookies including `HttpOnly` from `CookieManager`, and extracting `VISITOR_DATA` & `SESSION_INDEX` from `window.yt.config_`. |
-| `android/.../AudioConverter.kt` | Hardware-accelerated AAC-LC 320 kbps encoder (`MediaExtractor` → optional decoder → PCM16 normalizer → `MediaCodec` → `MediaMuxer`). Handles 8/16/24/32-bit and float PCM. |
-| `android/.../AndroidMediaScanner.kt` | Iterative stack-based SAF tree traversal (unlimited subfolder depth), `MediaStore.Audio.Media` scan (filters ringtones/alarms/notifications), and temp staging helper. |
+| `lib/main.dart` | Entrypoint, startup orphan temp cleanup (`.m4a`, `.tvault.zip.tmp`, `conv_*`, `tvault_import_*`, `saf_stage`), adaptive `NavigationBar` / `NavigationRail`. |
+| `lib/app/theme.dart` | Light & Dark Material 3 themes (`ThemeMode.system`) + accessible contrast helpers. |
+| `lib/app/providers.dart` | Riverpod 3 controllers (`AccountController`, `SyncController`, `ArchiveController` with FIFO mutex, `UploadQueueController`), top-level `Isolate.run` helpers (`copyAudioTagsInBackground`, `sha256FileInBackground`). |
+| `lib/core/models/models.dart` | Immutable models (`GoogleBrowserSession`, `BackupConfig`, `ArchiveManifest`, `DriveFileInfo`, `PlaylistSnapshot`, `VideoSnapshot`, `RawPlaylistItem`, `RawVideoDetails`, `SyncSummary`, `UploadItem`, `CloudUploadedTrack`). |
+| `lib/core/storage/secure_store.dart` | Encrypted storage (`Android Keystore` / `Windows Credential Manager`). Auto-migrates legacy v1 key `tubevault_ytm_browser_auth` → `tubevault_google_browser_session_v2`. |
+| `lib/core/storage/local_db.dart` | SQLite (`schema version: 1` with `onUpgrade` scaffold preserving v1.0 data). Adds `getAllVideos()`, `getAllUploadHistoryForExport()` (strips `file_path`), `computeSemanticHashFromData()`, `mergeVideoSnapshots()`, and chunked 500-row `importMerge()`. |
+| `lib/core/storage/thumb_cache.dart` | Disk JPEG cache (`<appSupport>/thumbs/<videoId>_<sha12>.jpg`) with `overrideDirPath` test seam. |
+| `lib/core/storage/archive_service.dart` | Streaming `ZipFileEncoder` builder (`level: store` for JPEGs), post-write validation before atomic rename, dry-run pre-flight zip-slip/symlink/size guards, Android `MediaStore.Downloads` & Windows `Downloads\TubeVault\` publishing. |
+| `lib/core/utils/hash_utils.dart` | Shared `buildSapisidHash`, `buildGoogleAuthHeaders` (optional `SAPISID1PHASH`/`SAPISID3PHASH`), `extractSapisidFromCookie` (`__Secure-3PAPISID` → `SAPISID` → `__Secure-1PAPISID`), streaming `sha256File`. |
+| `lib/core/utils/header_parser.dart` | Parses raw headers, Chrome multi-line headers, cURL (bash/cmd/PowerShell), and `browser.json` into `GoogleBrowserSession`; adds `attachDriveHeaders()`. |
+| `lib/features/archiver/innertube_playlist_client.dart` | Zero-OAuth `WEB` (`FEplaylist_aggregation`) + `WEB_REMIX` (`FEmusic_liked_playlists`) playlist client, `VL` normalization, both `playlistVideoRenderer` & `musicResponsiveListItemRenderer`, continuations without `browseId` on page 2+, 4× concurrent `player` with `microformat.playerMicroformatRenderer`, dynamic key auto-heal. |
+| `lib/features/archiver/thumbnail_processor.dart` | Fetches best thumbnail candidate and resizes/compresses to max `640×480` JPEG (q=78) inside a top-level `Isolate.run` (`processThumbnailInBackground`). |
+| `lib/features/archiver/sync_engine.dart` | Pure SQLite + local `thumbs/` reconciliation engine. Enforces tombstone protection and smart fast sync (skips `player` for healthy already-archived entries unless `deepRefresh: true`). Returns `semanticHash` + `changed`. |
+| `lib/features/archiver/drive_web_client.dart` | Pure-Dart `clients6.google.com/drive/v2internal` backend client with dynamic `AIzaSy...` scrape, `findOrCreateFolder`, `findFileInFolder`, streaming 256 KB resumable `uploadOrUpdateArchive`, streamed `downloadFile`, and `deleteFile` (trash). |
+| `lib/features/uploader/ytm_upload_client.dart` | 2-step resumable YT Music uploader (`256 KB` `RandomAccessFile` chunks, `409` dedup, `maxRetries = 6` exponential backoff + jitter `0–3 s`, `429 Retry-After`, `401/403` immediate pause). |
+| `lib/features/uploader/ytm_library_client.dart` | Paginated `FEmusic_library_privately_owned_tracks` reader, delete endpoint, and Unicode-safe local-vs-cloud matching index. |
+| `lib/features/uploader/audio_converter.dart` | Dispatches transcoding to Android `MediaCodec` MethodChannel or desktop `ffmpeg` CLI (`320 kbps` AAC-LC `.m4a`). |
+| `android/.../AudioConverter.kt` | Zero-copy `ByteBuffer` `MediaCodec` pump (non-blocking `0L` dequeue, `2 ms` idle-only wait, full decoder queue saturation, monotonic PTS, 320 kbps AAC-LC via `c2.android.aac.encoder`). |
+| `android/.../AndroidMediaScanner.kt` | Iterative SAF tree scan, `MediaStore.Audio` scan (`>= 500 KB`, `> 45 s` filter applied in Dart queue for bulk scans), zero-copy `MediaStore.DATA` POSIX reads, native ARMv8 BoringSSL `MessageDigest("SHA-256")`. |
+| `android/.../MainActivity.kt` | Thread pools (`ioExecutor = 6`, `convertExecutor = 4`), all 5 MethodChannels, `MediaStore.Downloads` `IS_PENDING` writer with reinstall `SecurityException` consent flow (`createWriteRequest` / `RecoverableSecurityException`). |
 
 ---
 
@@ -89,89 +135,30 @@ flowchart TB
 
 | Channel Name | Method | Args | Return |
 | :--- | :--- | :--- | :--- |
-| `dev.voidspace.tubevault/cookies` | `launchYtmLogin` | `{ clearCookies: bool }` | `{ cookie, visitorId, authUser, userAgent }` or `null` |
+| `dev.voidspace.tubevault/cookies` | `launchYtmLogin` | `{ clearCookies: bool }` | `{ cookie, youtubeCookie, driveCookie, visitorId, authUser, driveAuthUser, userAgent }` or `null` |
 | `dev.voidspace.tubevault/cookies` | `clearCookies` | none | `bool` |
 | `dev.voidspace.tubevault/audio_converter` | `isAvailable` | none | `bool` |
 | `dev.voidspace.tubevault/audio_converter` | `convertToM4a` | `{ inputPath, outputPath, bitrateBps }` | `String` (output path) |
-| `dev.voidspace.tubevault/media_scanner` | `pickAndScanFolder` | none | `List<{ uri, fileName, sizeBytes, relativeFolder, title, artist, album }>` or `null` |
+| `dev.voidspace.tubevault/media_scanner` | `pickAndScanFolder` | none | `List<{ uri, fileName, sizeBytes, durationMs, relativeFolder, title, artist, album, localPath }>` or `null` |
 | `dev.voidspace.tubevault/media_scanner` | `scanMediaLibrary` | none | `List<...>` |
 | `dev.voidspace.tubevault/media_scanner` | `copyUriToTemp` | `{ uri, fileName }` | `String` (staged cache path) |
+| `dev.voidspace.tubevault/media_scanner` | `sha256File` | `{ path }` | `String` (lowercase hex SHA-256) |
 | `dev.voidspace.tubevault/wakelock` | `enable` / `disable` | none | `bool` |
+| `dev.voidspace.tubevault/archive` | `writeDownloadsArchive` | `{ sourcePath, fileName }` | `{ uri, path, sizeBytes }` |
+| `dev.voidspace.tubevault/archive` | `getDownloadsArchiveInfo` | `{ fileName }` | `{ uri, path, sizeBytes, modifiedMs }` or `null` |
+| `dev.voidspace.tubevault/archive` | `shareFile` | `{ pathOrUri, mimeType }` | `bool` |
 
 ---
 
-## Firestore Schema (Spark Free Tier Optimized)
+## Performance & Concurrency Invariants
 
-Root: `https://firestore.googleapis.com/v1/projects/{projectId}/databases/(default)/documents`
-
-- `playlists/{playlistId}` — summary (`title`, `description`, `channelTitle`, `itemCount`, `availableCount`, `downedCount`, `lastSyncedAt`, `isPinned`)
-- `playlists/{playlistId}/videos/{videoId}` — lightweight metadata (~1 KB/doc for fast browsing)
-- `playlists/{playlistId}/thumbnails/{videoId}` — **separate subcollection** storing `{ contentType, width, height, sha256, byteLength, data: { bytesValue: "<base64>" } }`
-
-> **Why separate?** Spark free tier allows **1 GiB storage** and **10 GiB/month egress**. Keeping thumbnails outside `videos/` ensures searching 1,000+ songs reads ~1 MB instead of ~40 MB. Max Firestore doc size is 1 MiB; `FirestoreRestClient.maxBytesValueSafeLimit` enforces `< 950,000` bytes.
+1. **Top-level `Isolate.run` only:** Never pass an inline closure inside a `Notifier`/`Controller` method to `Isolate.run` — Dart captures `this` (`Ref`/`ProviderContainer`) and crashes with `object is unsendable`. All isolate functions (`copyAudioTagsInBackground`, `sha256FileInBackground`, `processThumbnailInBackground`, `buildArchiveZipInBackground`, `preflightAndExtractArchiveInBackground`) are top-level functions accepting only plain strings/primitives/DTOs.
+2. **Thread pool isolation (`MainActivity.kt`):** `ioExecutor` (6 threads) serves MediaStore scans, SAF staging, native SHA-256, and archive writes; `convertExecutor` (4 threads) serves `AudioConverter.kt` transcoding so slow converts never block I/O or uploads.
+3. **Zero-copy reads & streaming I/O:** Direct `MediaStore.DATA` POSIX reads avoid double-copying ~47 GB on nearly-full flash storage; `YtmUploadClient` and `DriveWebClient` stream `256 KB` `RandomAccessFile` chunks; `ArchiveService` uses `ZipFileEncoder.store` (level 0) for JPEGs so ~180 MB archives build with minimal RAM.
+4. **Decoupled sync side effects:** `SyncEngine` writes only SQLite + `thumbs/` and returns `semanticHash` + `changed`. `ArchiveController` reacts behind a FIFO async mutex (`_mutexTail`), so slow/failed Drive sync never blocks YT Music uploads or corrupts local archives.
 
 ---
 
-## Undocumented YouTube Music API Contracts
+## Zero-Secret CI/CD
 
-*Reference upstream:* `sigma67/ytmusicapi` (`ytmusicapi/mixins/uploads.py`, `auth/browser.py`, `helpers.py`, `parsers/uploads.py`).
-
-### Authorization (`SAPISIDHASH`)
-```text
-sapisid   = cookie["__Secure-3PAPISID"]  (fallback: cookie["SAPISID"])
-timestamp = floor(unix_seconds)
-digest    = sha1(utf8("$timestamp $sapisid https://music.youtube.com")).hex()
-Header: Authorization: SAPISIDHASH ${timestamp}_${digest}
-```
-Required companion headers: `Cookie`, `Origin: https://music.youtube.com`, `X-Goog-AuthUser` (from `SESSION_INDEX`, default `"0"`), `User-Agent`, optional `X-Goog-Visitor-Id`.
-
-### 1. Upload Song (2-Step Resumable)
-- **Step 1:** `POST https://upload.youtube.com/upload/usermusic/http?authuser={authuser}`
-  - Headers: `Content-Type: application/x-www-form-urlencoded;charset=utf-8`, `X-Goog-Upload-Command: start`, `X-Goog-Upload-Header-Content-Length: {bytes}`, `X-Goog-Upload-Protocol: resumable`
-  - Body: `filename={basename}`
-  - Read response header `x-goog-upload-url` (case-insensitive).
-- **Step 2:** `POST {x-goog-upload-url}`
-  - Headers: `X-Goog-Upload-Command: upload, finalize`, `X-Goog-Upload-Offset: 0`
-  - Body: streamed file bytes (`< 314,572,800` bytes / 300 MB).
-  - Status handling: `200` = succeeded, `409` = already uploaded (duplicate), `408/502/503/504` = retry with backoff, `401/403` = expired session (pause queue).
-
-### 2. List Uploaded Library
-- `POST https://music.youtube.com/youtubei/v1/browse?alt=json&key=AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30`
-  - Pagination appends `&ctoken={token}&continuation={token}`
-  - Body: `{ "browseId": "FEmusic_library_privately_owned_tracks", "context": { "client": { "clientName": "WEB_REMIX", "clientVersion": "1.<YYYYMMDD>.01.00" }, "user": {} } }`
-  - Parses `musicShelfRenderer` (initial) or `continuationContents.musicShelfContinuation` (subsequent pages).
-
-### 3. Delete Uploaded Track
-- `POST https://music.youtube.com/youtubei/v1/music/delete_privately_owned_entity?alt=json&key=AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30`
-  - Body: `{ "entityId": entityId, "context": ... }` (strip `FEmusic_library_privately_owned_release_detail` prefix if present).
-
----
-
-## Audio Format & Metadata Behavior
-
-| Format | Handling | Tags & Cover Art | Embedded Lyrics (`USLT`/`SYLT`) | Quality |
-| :--- | :--- | :--- | :--- | :--- |
-| `.mp3`, `.m4a`, `.ogg`, `.wma` | Streamed untouched | Preserved 100% | Ignored by YTM servers | Original stored; YTM streams at 256 kbps AAC |
-| `.flac` | Streamed untouched | Preserved 100% | Ignored by YTM servers | Original FLAC archived in Google Takeout; **transcoded to 256 kbps AAC for streaming playback** |
-| `.wav`, `.aiff`, `.aac`, `.opus`, `.amr`, `.3gp`, `.mka`, `.caf` | Auto-converted to temp **320 kbps AAC-LC `.m4a`** (deleted immediately after upload) | Best-effort copy of title/artist/album/pictures via `audio_metadata_reader` | Ignored by YTM servers | 320 kbps AAC-LC |
-
----
-
-## Build, Secrets & CI/CD
-
-GitHub Actions (`.github/workflows/build-release.yml`) runs `flutter analyze`, `flutter test`, builds **Android APKs** (universal + split-per-ABI) and **Windows x64 `.zip`**, and injects:
-- `secrets.GOOGLE_OAUTH_CLIENT_ID`
-- `secrets.GOOGLE_OAUTH_CLIENT_SECRET`
-
-Never commit `client_secret_*.json`, `browser.json`, `.har`, or keys to Git (protected by `.gitignore`).
-
-### Local Commands (Windows)
-```powershell
-$env:JAVA_TOOL_OPTIONS = "-Djava.net.preferIPv4Stack=true" # avoids Java IPv6 Gradle timeouts
-flutter pub get
-flutter analyze
-flutter test
-flutter build apk --release `
-  --dart-define="GOOGLE_OAUTH_CLIENT_ID=..." `
-  --dart-define="GOOGLE_OAUTH_CLIENT_SECRET=..."
-```
+`.github/workflows/build-release.yml` runs `flutter analyze`, `flutter test`, and builds Android APKs + Windows x64 `.zip` with **zero secrets, zero `--dart-define` flags, and zero required GitHub Actions variables**.

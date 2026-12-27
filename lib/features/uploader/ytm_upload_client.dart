@@ -47,7 +47,7 @@ class YtmUploadClient {
 
   Future<UploadResult> uploadSong({
     required File file,
-    required YtmBrowserAuth auth,
+    required GoogleBrowserSession auth,
     void Function(double progress)? onProgress,
   }) async {
     if (!await file.exists()) {
@@ -73,13 +73,13 @@ class YtmUploadClient {
       );
     }
 
-    final sapisid = HashUtils.extractSapisidFromCookie(auth.cookie);
+    final sapisid = HashUtils.extractSapisidFromCookie(auth.musicCookie);
 
     for (var attempt = 1; attempt <= maxRetries; attempt++) {
       try {
         // Step 1: Initialize resumable upload session.
         final startUri = Uri.parse(
-          'https://upload.youtube.com/upload/usermusic/http?authuser=${Uri.encodeQueryComponent(auth.authUser)}',
+          'https://upload.youtube.com/upload/usermusic/http?authuser=${Uri.encodeQueryComponent(auth.ytmAuthUser)}',
         );
         final startHeaders = _baseHeaders(auth, sapisid)
           ..['content-type'] = 'application/x-www-form-urlencoded;charset=utf-8'
@@ -203,18 +203,16 @@ class YtmUploadClient {
     return const UploadResult(status: UploadStatus.failed, message: 'Max retries exceeded.');
   }
 
-  Map<String, String> _baseHeaders(YtmBrowserAuth auth, String sapisid) {
-    final headers = <String, String>{
-      'authorization': HashUtils.buildSapisidHash(sapisid: sapisid, origin: auth.origin),
-      'cookie': auth.cookie,
-      'origin': auth.origin,
-      'user-agent': auth.userAgent,
-      'x-goog-authuser': auth.authUser,
-      'accept': '*/*',
-    };
-    if (auth.visitorId.isNotEmpty) {
-      headers['x-goog-visitor-id'] = auth.visitorId;
-    }
+  Map<String, String> _baseHeaders(GoogleBrowserSession auth, String sapisid) {
+    final headers = HashUtils.buildGoogleAuthHeaders(
+      cookie: auth.musicCookie,
+      origin: 'https://music.youtube.com',
+      userAgent: auth.userAgent,
+      authUser: auth.ytmAuthUser,
+      visitorId: auth.visitorId,
+      sapisidOverride: sapisid,
+    );
+    headers['accept'] = '*/*';
     return headers;
   }
 

@@ -43,8 +43,11 @@ class _PlaylistBrowserScreenState extends ConsumerState<PlaylistBrowserScreen> {
     });
   }
 
-  Future<void> _syncNow() async {
-    await ref.read(syncControllerProvider.notifier).syncOne(widget.playlist);
+  Future<void> _syncNow({bool deepRefresh = false}) async {
+    await ref.read(syncControllerProvider.notifier).syncOne(
+          widget.playlist,
+          deepRefresh: deepRefresh,
+        );
     if (mounted) _reload();
   }
 
@@ -58,6 +61,19 @@ class _PlaylistBrowserScreenState extends ConsumerState<PlaylistBrowserScreen> {
       appBar: AppBar(
         title: Text(widget.playlist.title),
         actions: [
+          PopupMenuButton<String>(
+            tooltip: 'Sync options',
+            enabled: !sync.isRunning,
+            onSelected: (v) {
+              if (v == 'deep') _syncNow(deepRefresh: true);
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(
+                value: 'deep',
+                child: Text('Deep refresh (re-fetch all stats & descriptions)'),
+              ),
+            ],
+          ),
           Padding(
             padding: const EdgeInsets.only(right: 12),
             child: FilledButton.icon(

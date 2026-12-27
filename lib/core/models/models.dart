@@ -38,6 +38,76 @@ enum VideoStatus {
       };
 }
 
+class RawPlaylistItem {
+  const RawPlaylistItem({
+    required this.videoId,
+    required this.position,
+    required this.title,
+    required this.description,
+    required this.privacyStatus,
+    this.channelTitle = '',
+    this.channelId = '',
+    this.addedAt,
+    this.durationSeconds = 0,
+    this.isUnplayable = false,
+    this.unplayableReason = '',
+    this.thumbnailUrls = const [],
+  });
+
+  final String videoId;
+  final int position;
+  final String title;
+  final String description;
+  final String privacyStatus;
+  final String channelTitle;
+  final String channelId;
+  final DateTime? addedAt;
+  final int durationSeconds;
+  final bool isUnplayable;
+  final String unplayableReason;
+  final List<String> thumbnailUrls;
+}
+
+class RawVideoDetails {
+  const RawVideoDetails({
+    required this.videoId,
+    required this.title,
+    required this.description,
+    required this.channelTitle,
+    required this.channelId,
+    this.publishedAt,
+    this.durationIso = '',
+    this.durationSeconds = 0,
+    this.viewCount = 0,
+    this.likeCount = 0,
+    this.tags = const [],
+    this.categoryId = '',
+    this.license = '',
+    this.privacyStatus = 'public',
+    this.playabilityStatus = 'OK',
+    this.playabilityReason = '',
+    this.thumbnailUrls = const [],
+  });
+
+  final String videoId;
+  final String title;
+  final String description;
+  final String channelTitle;
+  final String channelId;
+  final DateTime? publishedAt;
+  final String durationIso;
+  final int durationSeconds;
+  final int viewCount;
+  final int likeCount;
+  final List<String> tags;
+  final String categoryId;
+  final String license;
+  final String privacyStatus;
+  final String playabilityStatus;
+  final String playabilityReason;
+  final List<String> thumbnailUrls;
+}
+
 class PlaylistSnapshot {
   const PlaylistSnapshot({
     required this.playlistId,
@@ -173,6 +243,23 @@ class VideoSnapshot {
 
   bool get isDown => status.isDown;
   bool get hasThumbnail => thumbnailSha256.isNotEmpty;
+
+  /// True when the snapshot holds real video metadata rather than a tombstone stub.
+  bool get hasRichMetadata {
+    final lt = title.trim().toLowerCase();
+    if (lt.isEmpty ||
+        lt == 'deleted video' ||
+        lt == 'private video' ||
+        lt == 'unavailable' ||
+        lt == 'deleted' ||
+        lt == 'private') {
+      return false;
+    }
+    return description.isNotEmpty ||
+        publishedAt != null ||
+        thumbnailSha256.isNotEmpty ||
+        channelTitle.isNotEmpty;
+  }
 
   VideoSnapshot copyWith({
     int? position,
@@ -351,7 +438,8 @@ class SyncSummary {
     required this.updatedVideos,
     required this.newlyDowned,
     required this.thumbnailsSaved,
-    required this.firestoreSynced,
+    required this.semanticHash,
+    required this.changed,
   });
 
   final String playlistId;
@@ -361,7 +449,8 @@ class SyncSummary {
   final int updatedVideos;
   final int newlyDowned;
   final int thumbnailsSaved;
-  final bool firestoreSynced;
+  final String semanticHash;
+  final bool changed;
 }
 
 enum UploadStatus {
@@ -468,89 +557,249 @@ class CloudUploadedTrack {
   final String thumbnailUrl;
 }
 
-class OAuthCredentials {
-  const OAuthCredentials({
-    required this.accessToken,
-    this.refreshToken = '',
-    required this.expiresAt,
-    this.email = '',
-    this.scopes = const [],
-  });
-
-  final String accessToken;
-  final String refreshToken;
-  final DateTime expiresAt;
-  final String email;
-  final List<String> scopes;
-
-  bool get isExpired =>
-      DateTime.now().toUtc().isAfter(expiresAt.subtract(const Duration(seconds: 60)));
-
-  Map<String, Object?> toJson() => {
-        'accessToken': accessToken,
-        'refreshToken': refreshToken,
-        'expiresAt': expiresAt.toUtc().toIso8601String(),
-        'email': email,
-        'scopes': scopes,
-      };
-
-  static OAuthCredentials fromJson(Map<String, Object?> json) => OAuthCredentials(
-        accessToken: (json['accessToken'] as String?) ?? '',
-        refreshToken: (json['refreshToken'] as String?) ?? '',
-        expiresAt:
-            _parseDate(json['expiresAt']) ?? DateTime.now().toUtc().add(const Duration(hours: 1)),
-        email: (json['email'] as String?) ?? '',
-        scopes: (json['scopes'] as List<Object?>?)
-                ?.map((e) => e.toString())
-                .toList() ??
-            const [],
-      );
-}
-
-class YtmBrowserAuth {
-  const YtmBrowserAuth({
-    required this.cookie,
-    this.authUser = '0',
+/// Unified browser session powering ALL TubeVault v2.0 features from a single login:
+/// - `musicCookie`: `https://music.youtube.com` (YT Music uploads & cloud library dedup)
+/// - `youtubeCookie`: `https://www.youtube.com` (InnerTube playlist archiving; falls back to `musicCookie`)
+/// - `driveCookie`: `https://drive.google.com` (optional Drive backend sync; separate `driveAuthUser`)
+class GoogleBrowserSession {
+  const GoogleBrowserSession({
+    required this.musicCookie,
+    this.youtubeCookie = '',
+    this.driveCookie = '',
+    this.ytmAuthUser = '0',
+    this.driveAuthUser = '0',
     this.origin = 'https://music.youtube.com',
     this.visitorId = '',
-    this.userAgent =
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:132.0) Gecko/20100101 Firefox/132.0',
+    this.userAgent = defaultUserAgent,
+    this.capturedAt,
   });
 
-  final String cookie;
-  final String authUser;
+  static const String defaultUserAgent =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:132.0) Gecko/20100101 Firefox/132.0';
+
+  final String musicCookie;
+  final String youtubeCookie;
+  final String driveCookie;
+  final String ytmAuthUser;
+  final String driveAuthUser;
   final String origin;
   final String visitorId;
   final String userAgent;
+  final DateTime? capturedAt;
+
+  /// Effective cookie jar for `www.youtube.com` InnerTube calls.
+  String get effectiveYoutubeCookie => youtubeCookie.isNotEmpty ? youtubeCookie : musicCookie;
+
+  bool get hasMusic => musicCookie.isNotEmpty;
+  bool get hasYoutube => effectiveYoutubeCookie.isNotEmpty;
+  bool get hasDrive => driveCookie.isNotEmpty;
+
+  GoogleBrowserSession copyWith({
+    String? musicCookie,
+    String? youtubeCookie,
+    String? driveCookie,
+    String? ytmAuthUser,
+    String? driveAuthUser,
+    String? origin,
+    String? visitorId,
+    String? userAgent,
+    DateTime? capturedAt,
+  }) =>
+      GoogleBrowserSession(
+        musicCookie: musicCookie ?? this.musicCookie,
+        youtubeCookie: youtubeCookie ?? this.youtubeCookie,
+        driveCookie: driveCookie ?? this.driveCookie,
+        ytmAuthUser: ytmAuthUser ?? this.ytmAuthUser,
+        driveAuthUser: driveAuthUser ?? this.driveAuthUser,
+        origin: origin ?? this.origin,
+        visitorId: visitorId ?? this.visitorId,
+        userAgent: userAgent ?? this.userAgent,
+        capturedAt: capturedAt ?? this.capturedAt,
+      );
 
   Map<String, Object?> toJson() => {
-        'cookie': cookie,
-        'authUser': authUser,
+        'musicCookie': musicCookie,
+        'youtubeCookie': youtubeCookie,
+        'driveCookie': driveCookie,
+        'ytmAuthUser': ytmAuthUser,
+        'driveAuthUser': driveAuthUser,
         'origin': origin,
         'visitorId': visitorId,
         'userAgent': userAgent,
+        'capturedAt': capturedAt?.toUtc().toIso8601String(),
       };
 
-  static YtmBrowserAuth fromJson(Map<String, Object?> json) => YtmBrowserAuth(
-        cookie: (json['cookie'] as String?) ?? '',
-        authUser: (json['authUser'] as String?) ?? '0',
-        origin: (json['origin'] as String?) ?? 'https://music.youtube.com',
-        visitorId: (json['visitorId'] as String?) ?? '',
-        userAgent: (json['userAgent'] as String?) ??
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:132.0) Gecko/20100101 Firefox/132.0',
+  /// Transparently reads both v2 `GoogleBrowserSession` JSON and v1 `YtmBrowserAuth` JSON.
+  static GoogleBrowserSession fromJson(Map<String, Object?> json) {
+    final music = (json['musicCookie'] as String?) ?? (json['cookie'] as String?) ?? '';
+    final ytmUser = (json['ytmAuthUser'] as String?) ?? (json['authUser'] as String?) ?? '0';
+    return GoogleBrowserSession(
+      musicCookie: music,
+      youtubeCookie: (json['youtubeCookie'] as String?) ?? '',
+      driveCookie: (json['driveCookie'] as String?) ?? '',
+      ytmAuthUser: ytmUser.trim().isEmpty ? '0' : ytmUser.trim(),
+      driveAuthUser: ((json['driveAuthUser'] as String?) ?? '0').trim().isEmpty
+          ? '0'
+          : ((json['driveAuthUser'] as String?) ?? '0').trim(),
+      origin: (json['origin'] as String?) ?? 'https://music.youtube.com',
+      visitorId: (json['visitorId'] as String?) ?? '',
+      userAgent: ((json['userAgent'] as String?) ?? '').isNotEmpty
+          ? (json['userAgent'] as String)
+          : defaultUserAgent,
+      capturedAt: _parseDate(json['capturedAt']),
+    );
+  }
+}
+
+class BackupConfig {
+  const BackupConfig({
+    this.localArchivePath = '',
+    this.localArchiveUri = '',
+    this.localArchiveSizeBytes = 0,
+    this.localSemanticHash = '',
+    this.localUpdatedAt,
+    this.driveSyncEnabled = false,
+    this.driveFolderId = '',
+    this.driveFileId = '',
+    this.driveSyncedSemanticHash = '',
+    this.driveSyncedModifiedTime = '',
+    this.driveLastSyncedAt,
+  });
+
+  final String localArchivePath;
+  final String localArchiveUri;
+  final int localArchiveSizeBytes;
+  final String localSemanticHash;
+  final DateTime? localUpdatedAt;
+  final bool driveSyncEnabled;
+  final String driveFolderId;
+  final String driveFileId;
+  final String driveSyncedSemanticHash;
+  final String driveSyncedModifiedTime;
+  final DateTime? driveLastSyncedAt;
+
+  BackupConfig copyWith({
+    String? localArchivePath,
+    String? localArchiveUri,
+    int? localArchiveSizeBytes,
+    String? localSemanticHash,
+    DateTime? localUpdatedAt,
+    bool? driveSyncEnabled,
+    String? driveFolderId,
+    String? driveFileId,
+    String? driveSyncedSemanticHash,
+    String? driveSyncedModifiedTime,
+    DateTime? driveLastSyncedAt,
+  }) =>
+      BackupConfig(
+        localArchivePath: localArchivePath ?? this.localArchivePath,
+        localArchiveUri: localArchiveUri ?? this.localArchiveUri,
+        localArchiveSizeBytes: localArchiveSizeBytes ?? this.localArchiveSizeBytes,
+        localSemanticHash: localSemanticHash ?? this.localSemanticHash,
+        localUpdatedAt: localUpdatedAt ?? this.localUpdatedAt,
+        driveSyncEnabled: driveSyncEnabled ?? this.driveSyncEnabled,
+        driveFolderId: driveFolderId ?? this.driveFolderId,
+        driveFileId: driveFileId ?? this.driveFileId,
+        driveSyncedSemanticHash: driveSyncedSemanticHash ?? this.driveSyncedSemanticHash,
+        driveSyncedModifiedTime: driveSyncedModifiedTime ?? this.driveSyncedModifiedTime,
+        driveLastSyncedAt: driveLastSyncedAt ?? this.driveLastSyncedAt,
+      );
+
+  Map<String, Object?> toJson() => {
+        'localArchivePath': localArchivePath,
+        'localArchiveUri': localArchiveUri,
+        'localArchiveSizeBytes': localArchiveSizeBytes,
+        'localSemanticHash': localSemanticHash,
+        'localUpdatedAt': localUpdatedAt?.toUtc().toIso8601String(),
+        'driveSyncEnabled': driveSyncEnabled,
+        'driveFolderId': driveFolderId,
+        'driveFileId': driveFileId,
+        'driveSyncedSemanticHash': driveSyncedSemanticHash,
+        'driveSyncedModifiedTime': driveSyncedModifiedTime,
+        'driveLastSyncedAt': driveLastSyncedAt?.toUtc().toIso8601String(),
+      };
+
+  static BackupConfig fromJson(Map<String, Object?> json) => BackupConfig(
+        localArchivePath: (json['localArchivePath'] as String?) ?? '',
+        localArchiveUri: (json['localArchiveUri'] as String?) ?? '',
+        localArchiveSizeBytes: (json['localArchiveSizeBytes'] as num?)?.toInt() ?? 0,
+        localSemanticHash: (json['localSemanticHash'] as String?) ?? '',
+        localUpdatedAt: _parseDate(json['localUpdatedAt']),
+        driveSyncEnabled: (json['driveSyncEnabled'] as bool?) ?? false,
+        driveFolderId: (json['driveFolderId'] as String?) ?? '',
+        driveFileId: (json['driveFileId'] as String?) ?? '',
+        driveSyncedSemanticHash: (json['driveSyncedSemanticHash'] as String?) ?? '',
+        driveSyncedModifiedTime: (json['driveSyncedModifiedTime'] as String?) ?? '',
+        driveLastSyncedAt: _parseDate(json['driveLastSyncedAt']),
       );
 }
 
-class FirebaseProjectInfo {
-  const FirebaseProjectInfo({
-    required this.projectId,
-    required this.displayName,
-    this.isFirebaseEnabled = true,
+class ArchiveManifest {
+  const ArchiveManifest({
+    required this.schemaVersion,
+    required this.appVersion,
+    required this.semanticHash,
+    required this.exportedAt,
+    required this.playlistCount,
+    required this.videoCount,
+    required this.thumbCount,
+    required this.missingThumbCount,
   });
 
-  final String projectId;
-  final String displayName;
-  final bool isFirebaseEnabled;
+  static const int currentSchemaVersion = 1;
+
+  final int schemaVersion;
+  final String appVersion;
+  final String semanticHash;
+  final DateTime exportedAt;
+  final int playlistCount;
+  final int videoCount;
+  final int thumbCount;
+  final int missingThumbCount;
+
+  Map<String, Object?> toJson() => {
+        'schemaVersion': schemaVersion,
+        'appVersion': appVersion,
+        'semanticHash': semanticHash,
+        'exportedAt': exportedAt.toUtc().toIso8601String(),
+        'playlistCount': playlistCount,
+        'videoCount': videoCount,
+        'thumbCount': thumbCount,
+        'missingThumbCount': missingThumbCount,
+      };
+
+  static ArchiveManifest fromJson(Map<String, Object?> json) {
+    final schema = (json['schemaVersion'] as num?)?.toInt() ?? 0;
+    if (schema != currentSchemaVersion) {
+      throw FormatException('Unsupported archive schemaVersion: $schema');
+    }
+    return ArchiveManifest(
+      schemaVersion: schema,
+      appVersion: (json['appVersion'] as String?) ?? '',
+      semanticHash: (json['semanticHash'] as String?) ?? '',
+      exportedAt: _parseDate(json['exportedAt']) ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+      playlistCount: (json['playlistCount'] as num?)?.toInt() ?? 0,
+      videoCount: (json['videoCount'] as num?)?.toInt() ?? 0,
+      thumbCount: (json['thumbCount'] as num?)?.toInt() ?? 0,
+      missingThumbCount: (json['missingThumbCount'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class DriveFileInfo {
+  const DriveFileInfo({
+    required this.fileId,
+    required this.name,
+    this.sizeBytes = 0,
+    this.modifiedTime = '',
+    this.md5Checksum = '',
+  });
+
+  final String fileId;
+  final String name;
+  final int sizeBytes;
+  final String modifiedTime;
+  final String md5Checksum;
 }
 
 DateTime? _parseDate(Object? value) {

@@ -2,36 +2,22 @@ import 'dart:convert';
 import '../models/models.dart';
 import 'hash_utils.dart';
 
-/// Parses YouTube Music browser authentication from ANY common user paste format:
+/// Parses Google/YouTube browser authentication from ANY common user paste format:
 /// - `browser.json` (ytmusicapi compatible)
 /// - `Copy as cURL` (bash, cmd, or PowerShell)
-/// - Raw HTTP headers (Firefox / Chrome DevTools, including Chrome's separate-line `key:\nvalue` format)
+/// - Raw HTTP headers (Firefox / Chrome DevTools, including multi-line `key:\nvalue`)
 class HeaderParser {
   HeaderParser._();
 
-  static YtmBrowserAuth parse(String rawInput) {
-    final trimmed = rawInput.trim();
-    if (trimmed.isEmpty) {
-      throw const FormatException('Paste request headers, a cURL command, or browser.json.');
-    }
-
-    Map<String, String> headers;
-    if (trimmed.startsWith('{')) {
-      headers = _parseJson(trimmed);
-    } else if (_looksLikeCurl(trimmed)) {
-      headers = _parseCurl(trimmed);
-    } else {
-      headers = _parseRawHeaders(trimmed);
-    }
-
+  static GoogleBrowserSession parse(String rawInput) {
+    final headers = _parseToHeaderMap(rawInput);
     final cookie = headers['cookie'] ?? '';
     if (cookie.isEmpty) {
       throw const FormatException(
-        'Missing "cookie" header. Copy a /browse request from music.youtube.com DevTools -> Network.',
+        'Missing "cookie" header. Copy a /browse request from music.youtube.com or youtube.com DevTools -> Network.',
       );
     }
-
-    // Validates that __Secure-3PAPISID (or SAPISID) is actually present.
+    // Validate SAPISID / __Secure-3PAPISID presence.
     HashUtils.extractSapisidFromCookie(cookie);
 
     final authUser = (headers['x-goog-authuser']?.trim().isNotEmpty ?? false)
@@ -41,15 +27,57 @@ class HeaderParser {
     final visitorId = (headers['x-goog-visitor-id'] ?? '').trim();
     final userAgent = (headers['user-agent']?.trim().isNotEmpty ?? false)
         ? headers['user-agent']!.trim()
-        : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:132.0) Gecko/20100101 Firefox/132.0';
+        : GoogleBrowserSession.defaultUserAgent;
 
-    return YtmBrowserAuth(
-      cookie: cookie,
-      authUser: authUser,
+    final isDrive = origin.contains('drive.google.com');
+    final isYtWeb = origin.contains('www.youtube.com');
+    return GoogleBrowserSession(
+      musicCookie: isDrive ? '' : cookie,
+      youtubeCookie: isYtWeb ? cookie : '',
+      driveCookie: isDrive ? cookie : '',
+      ytmAuthUser: isDrive ? '0' : authUser,
+      driveAuthUser: isDrive ? authUser : '0',
       origin: origin.isEmpty ? 'https://music.youtube.com' : origin,
       visitorId: visitorId,
       userAgent: userAgent,
+      capturedAt: DateTime.now().toUtc(),
     );
+  }
+
+  /// Attaches Google Drive cookies pasted separately on desktop to an existing session.
+  static GoogleBrowserSession attachDriveHeaders(
+    GoogleBrowserSession existing,
+    String rawDriveInput,
+  ) {
+    final headers = _parseToHeaderMap(rawDriveInput);
+    final cookie = headers['cookie'] ?? '';
+    if (cookie.isEmpty) {
+      throw const FormatException(
+        'Missing "cookie" header. Copy a request from drive.google.com DevTools -> Network.',
+      );
+    }
+    HashUtils.extractSapisidFromCookie(cookie);
+    final driveUser = (headers['x-goog-authuser']?.trim().isNotEmpty ?? false)
+        ? headers['x-goog-authuser']!.trim()
+        : '0';
+    return existing.copyWith(
+      driveCookie: cookie,
+      driveAuthUser: driveUser,
+      userAgent: (headers['user-agent']?.trim().isNotEmpty ?? false)
+          ? headers['user-agent']!.trim()
+          : existing.userAgent,
+      capturedAt: DateTime.now().toUtc(),
+    );
+  }
+
+  static Map<String, String> _parseToHeaderMap(String rawInput) {
+    final trimmed = rawInput.trim();
+    if (trimmed.isEmpty) {
+      throw const FormatException('Paste request headers, a cURL command, or browser.json.');
+    }
+    if (trimmed.startsWith('{')) return _parseJson(trimmed);
+    if (_looksLikeCurl(trimmed)) return _parseCurl(trimmed);
+    return _parseRawHeaders(trimmed);
   }
 
   static bool _looksLikeCurl(String text) {
@@ -70,15 +98,16 @@ class HeaderParser {
         out[k] = v;
       }
     }
-    // Support camelCase TubeVault export keys too
     if (out.containsKey('authuser') && !out.containsKey('x-goog-authuser')) {
       out['x-goog-authuser'] = out['authuser']!;
+    }
+    if (out.containsKey('musiccookie') && !out.containsKey('cookie')) {
+      out['cookie'] = out['musiccookie']!;
     }
     return out;
   }
 
   static Map<String, String> _parseCurl(String raw) {
-    // Normalize line continuations (bash `\`, cmd `^`, PowerShell `` ` ``)
     final flat = raw
         .replaceAll(RegExp(r'\\\r?\n'), ' ')
         .replaceAll(RegExp(r'\^\r?\n'), ' ')
@@ -86,7 +115,6 @@ class HeaderParser {
 
     final headers = <String, String>{};
 
-    // Match -H 'Key: Value' or -H "Key: Value" or --header '...'
     final headerRegex = RegExp(
       r'''(?:^|\s)(?:-H|--header)\s+(?:'([^']*)'|"((?:\\.|[^"\\])*)")''',
       caseSensitive: false,
@@ -101,7 +129,6 @@ class HeaderParser {
       }
     }
 
-    // Match -b '...' / --cookie '...' (Chrome Copy as cURL puts cookies in -b!)
     final cookieRegex = RegExp(
       r'''(?:^|\s)(?:-b|--cookie)\s+(?:'([^']*)'|"((?:\\.|[^"\\])*)")''',
       caseSensitive: false,
@@ -114,7 +141,6 @@ class HeaderParser {
       }
     }
 
-    // Match PowerShell: -Headers @{ "key"="value"; ... }
     final psCookieMatch = RegExp(
       r'''"cookie"\s*=\s*"([^"]+)"''',
       caseSensitive: false,
@@ -141,7 +167,7 @@ class HeaderParser {
     for (final rawLine in lines) {
       final line = rawLine.trim();
       if (line.isEmpty) continue;
-      if (line.startsWith(':')) continue; // HTTP/2 pseudo-headers (:authority, :path)
+      if (line.startsWith(':')) continue;
 
       final colonSpace = line.indexOf(': ');
       if (colonSpace > 0) {
@@ -152,7 +178,6 @@ class HeaderParser {
         continue;
       }
 
-      // Chrome DevTools sometimes copies `HeaderName:` on one line and `Value` on the next.
       if (line.endsWith(':')) {
         pendingKey = line.substring(0, line.length - 1).trim().toLowerCase();
         continue;
@@ -162,7 +187,6 @@ class HeaderParser {
         headers[pendingKey] = line;
         pendingKey = '';
       } else {
-        // Fallback: single colon without trailing space
         final idx = line.indexOf(':');
         if (idx > 0 && idx < line.length - 1 && !line.startsWith('http')) {
           final key = line.substring(0, idx).trim().toLowerCase();

@@ -28,14 +28,14 @@ class YtmLibraryClient {
 
   /// Attempts to refresh `INNERTUBE_API_KEY`, `INNERTUBE_CLIENT_VERSION`, and
   /// `VISITOR_DATA` from the live `music.youtube.com` shell HTML (`ytcfg.set`).
-  Future<bool> refreshClientConfig(YtmBrowserAuth auth) async {
+  Future<bool> refreshClientConfig(GoogleBrowserSession session) async {
     try {
       final resp = await _client
           .get(
             Uri.parse('https://music.youtube.com/'),
             headers: {
-              'user-agent': auth.userAgent,
-              'cookie': auth.cookie,
+              'user-agent': session.userAgent,
+              'cookie': session.musicCookie,
               'accept-language': 'en-US,en;q=0.9',
             },
           )
@@ -69,7 +69,7 @@ class YtmLibraryClient {
   }
 
   Future<List<CloudUploadedTrack>> fetchUploadedSongs(
-    YtmBrowserAuth auth, {
+    GoogleBrowserSession auth, {
     int? limit,
     void Function(int fetchedSoFar)? onProgress,
   }) async {
@@ -210,7 +210,7 @@ class YtmLibraryClient {
     return false;
   }
 
-  Future<void> deleteUploadedTrack(YtmBrowserAuth auth, String entityId) async {
+  Future<void> deleteUploadedTrack(GoogleBrowserSession auth, String entityId) async {
     final cleanId = entityId.replaceFirst('FEmusic_library_privately_owned_release_detail', '');
     final url = '${_baseApi}music/delete_privately_owned_entity?alt=json&key=$_apiKey';
     final resp = await _client
@@ -249,19 +249,16 @@ class YtmLibraryClient {
     return decoded;
   }
 
-  Map<String, String> _headers(YtmBrowserAuth auth) {
-    final origin = auth.origin.isNotEmpty ? auth.origin : 'https://music.youtube.com';
-    final sapisid = HashUtils.extractSapisidFromCookie(auth.cookie);
+  Map<String, String> _headers(GoogleBrowserSession auth) {
     final visitor = auth.visitorId.isNotEmpty ? auth.visitorId : (_visitorData ?? '');
-    return {
-      'authorization': HashUtils.buildSapisidHash(sapisid: sapisid, origin: origin),
-      'cookie': auth.cookie,
-      'origin': origin,
-      'content-type': 'application/json',
-      'user-agent': auth.userAgent,
-      'x-goog-authuser': auth.authUser,
-      if (visitor.isNotEmpty) 'x-goog-visitor-id': visitor,
-    };
+    return HashUtils.buildGoogleAuthHeaders(
+      cookie: auth.musicCookie,
+      origin: 'https://music.youtube.com',
+      userAgent: auth.userAgent,
+      authUser: auth.ytmAuthUser,
+      visitorId: visitor,
+      jsonContentType: true,
+    );
   }
 
   Map<String, Object?> _context() {

@@ -192,7 +192,7 @@ class _UploaderScreenState extends ConsumerState<UploaderScreen> {
           : null,
       body: Column(
         children: [
-          if (!(account?.isYtmConnected ?? false))
+          if (!(account?.hasMusic ?? false))
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
               child: Card(

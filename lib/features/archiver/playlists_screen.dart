@@ -3,8 +3,8 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/providers.dart';
 import '../../app/theme.dart';
 import '../../core/utils/formatters.dart';
+import 'innertube_playlist_client.dart';
 import 'playlist_browser_screen.dart';
-import 'youtube_api_client.dart';
 
 class PlaylistsScreen extends ConsumerStatefulWidget {
   const PlaylistsScreen({super.key, required this.onOpenAccounts});
@@ -21,12 +21,23 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
   Future<void> _fetchMyPlaylists() async {
     setState(() => _importing = true);
     try {
-      final token = await ref.read(googleOAuthProvider).getValidAccessToken();
-      final remote = await ref.read(youtubeApiProvider).fetchMyPlaylists(token);
+      final session = await ref.read(secureStoreProvider).readBrowserSession();
+      if (session == null || !session.hasYoutube) {
+        throw StateError('Sign in once in Accounts first.');
+      }
+      final remote = await ref.read(innertubeClientProvider).fetchMyPlaylists(session);
       final db = ref.read(localDbProvider);
       for (final pl in remote) {
         final existing = await db.getPlaylist(pl.playlistId);
-        await db.upsertPlaylist(existing == null ? pl : existing.copyWith(title: pl.title, description: pl.description, itemCount: pl.itemCount));
+        await db.upsertPlaylist(
+          existing == null
+              ? pl
+              : existing.copyWith(
+                  title: pl.title,
+                  description: pl.description.isNotEmpty ? pl.description : existing.description,
+                  itemCount: pl.itemCount > 0 ? pl.itemCount : existing.itemCount,
+                ),
+        );
       }
       ref.invalidate(playlistsProvider);
       if (mounted) {
@@ -36,9 +47,7 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('$e')),
-        );
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
       }
     } finally {
       if (mounted) setState(() => _importing = false);
@@ -51,13 +60,16 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
       builder: (_) => const _AddPlaylistDialog(),
     );
     if (raw == null || raw.trim().isEmpty) return;
-    final id = YouTubeApiClient.parsePlaylistId(raw);
+    final id = InnertubePlaylistClient.normalizePlaylistId(raw);
     if (id.isEmpty) return;
 
     setState(() => _importing = true);
     try {
-      final token = await ref.read(googleOAuthProvider).getValidAccessToken();
-      final pl = await ref.read(youtubeApiProvider).fetchPlaylistById(token, id);
+      final session = await ref.read(secureStoreProvider).readBrowserSession();
+      if (session == null || !session.hasYoutube) {
+        throw StateError('Sign in once in Accounts first.');
+      }
+      final pl = await ref.read(innertubeClientProvider).fetchPlaylistById(session, id);
       await ref.read(localDbProvider).upsertPlaylist(pl);
       ref.invalidate(playlistsProvider);
       if (mounted) {
@@ -76,6 +88,7 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
   Widget build(BuildContext context) {
     final playlistsAsync = ref.watch(playlistsProvider);
     final sync = ref.watch(syncControllerProvider);
+    final archive = ref.watch(archiveControllerProvider);
     final account = ref.watch(accountProvider).value;
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
@@ -103,7 +116,9 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
           Padding(
             padding: const EdgeInsets.only(right: 12),
             child: FilledButton.icon(
-              onPressed: sync.isRunning ? null : () => ref.read(syncControllerProvider.notifier).syncAll(),
+              onPressed: sync.isRunning
+                  ? null
+                  : () => ref.read(syncControllerProvider.notifier).syncAll(),
               icon: sync.isRunning
                   ? const SizedBox(
                       width: 16,
@@ -118,7 +133,7 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
       ),
       body: Column(
         children: [
-          if (!(account?.isGoogleConnected ?? false))
+          if (!(account?.hasYoutube ?? false))
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
               child: Card(
@@ -127,11 +142,45 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
                     Icons.account_circle_outlined,
                     color: TubeVaultTheme.statusWarnColor(context),
                   ),
-                  title: const Text('Connect Google & Firebase to sync playlists'),
-                  subtitle: const Text('Works with your own free Spark Firestore database.'),
+                  title: const Text('Sign in once to archive playlists'),
+                  subtitle: const Text('Same login powers Playlists, YT Music, and Drive backup.'),
                   trailing: FilledButton.tonal(
                     onPressed: widget.onOpenAccounts,
-                    child: const Text('Setup'),
+                    child: const Text('Sign In'),
+                  ),
+                ),
+              ),
+            ),
+          if (archive.config.localArchiveSizeBytes > 0 || archive.isBusy)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
+              child: Card(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  child: Row(
+                    children: [
+                      Icon(
+                        archive.isBusy ? Icons.sync_rounded : Icons.folder_zip_outlined,
+                        size: 16,
+                        color: scheme.primary,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          archive.isBusy
+                              ? archive.statusMessage
+                              : 'Archive: ${Formatters.fileSize(archive.config.localArchiveSizeBytes)}'
+                                  '${archive.config.driveLastSyncedAt != null ? ' • Drive ${Formatters.relativeTime(archive.config.driveLastSyncedAt)}' : ''}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: widget.onOpenAccounts,
+                        child: const Text('Manage'),
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -195,7 +244,7 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
                           Text('No archived playlists yet', style: text.titleMedium),
                           const SizedBox(height: 8),
                           Text(
-                            'Load playlists from your YouTube account or add one by URL/ID to archive metadata and 640×480 thumbnails.',
+                            'Load playlists from your YouTube account or add one by URL/ID to archive metadata and 640×480 thumbnails locally into tubevault-archive.tvault.zip.',
                             textAlign: TextAlign.center,
                             style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
                           ),

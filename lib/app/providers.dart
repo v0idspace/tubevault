@@ -7,15 +7,15 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import '../core/models/models.dart';
+import '../core/storage/archive_service.dart';
 import '../core/storage/local_db.dart';
 import '../core/storage/secure_store.dart';
 import '../core/storage/thumb_cache.dart';
 import '../core/utils/hash_utils.dart';
-import '../features/archiver/firestore_rest_client.dart';
+import '../features/archiver/drive_web_client.dart';
+import '../features/archiver/innertube_playlist_client.dart';
 import '../features/archiver/sync_engine.dart';
 import '../features/archiver/thumbnail_processor.dart';
-import '../features/archiver/youtube_api_client.dart';
-import '../features/auth/google_oauth_service.dart';
 import '../features/uploader/audio_converter.dart';
 import '../features/uploader/media_scanner_service.dart';
 import '../features/uploader/ytm_library_client.dart';
@@ -51,17 +51,20 @@ Future<void> copyAudioTagsInBackground({
 Future<String> sha256FileInBackground(String path) =>
     Isolate.run(() => HashUtils.sha256File(File(path)));
 
-/// Removes any orphaned temp files left behind if the OS force-stopped the app mid-upload.
+/// Removes any orphaned temp files left behind if the OS force-stopped the app mid-upload/export.
 Future<void> cleanupOrphanedTempFiles() async {
   try {
     final tmp = await getTemporaryDirectory();
     if (!await tmp.exists()) return;
     await for (final entity in tmp.list()) {
-      if (entity is File && entity.path.toLowerCase().endsWith('.m4a')) {
+      final base = p.basename(entity.path);
+      if (entity is File &&
+          (base.toLowerCase().endsWith('.m4a') || base.endsWith('.tvault.zip.tmp'))) {
         try {
           await entity.delete();
         } catch (_) {}
-      } else if (entity is Directory && p.basename(entity.path).startsWith('conv_')) {
+      } else if (entity is Directory &&
+          (base.startsWith('conv_') || base.startsWith('tvault_import_'))) {
         try {
           await entity.delete(recursive: true);
         } catch (_) {}
@@ -71,9 +74,7 @@ Future<void> cleanupOrphanedTempFiles() async {
     if (await safStage.exists()) {
       await safStage.delete(recursive: true);
     }
-    // Also clean Android cacheDir/saf_stage if different from tmp
-    final cacheBase = tmp.parent;
-    final altStage = Directory(p.join(cacheBase.path, 'cache', 'saf_stage'));
+    final altStage = Directory(p.join(tmp.parent.path, 'cache', 'saf_stage'));
     if (await altStage.exists()) {
       await altStage.delete(recursive: true);
     }
@@ -84,57 +85,47 @@ Future<void> cleanupOrphanedTempFiles() async {
 final secureStoreProvider = Provider<SecureStore>((ref) => SecureStore());
 final localDbProvider = Provider<LocalDb>((ref) => LocalDb());
 final thumbCacheProvider = Provider<ThumbCache>((ref) => ThumbCache());
-final youtubeApiProvider = Provider<YouTubeApiClient>((ref) => YouTubeApiClient());
-final firestoreClientProvider = Provider<FirestoreRestClient>((ref) => FirestoreRestClient());
+final innertubeClientProvider = Provider<InnertubePlaylistClient>((ref) => InnertubePlaylistClient());
 final thumbnailProcessorProvider = Provider<ThumbnailProcessor>((ref) => ThumbnailProcessor());
+final driveWebClientProvider = Provider<DriveWebClient>((ref) => DriveWebClient());
 final ytmUploadClientProvider = Provider<YtmUploadClient>((ref) => YtmUploadClient());
 final ytmLibraryClientProvider = Provider<YtmLibraryClient>((ref) => YtmLibraryClient());
 final audioConverterProvider = Provider<AudioConverterService>((ref) => AudioConverterService());
 final mediaScannerProvider = Provider<MediaScannerService>((ref) => MediaScannerService());
 
-final googleOAuthProvider = Provider<GoogleOAuthService>(
-  (ref) => GoogleOAuthService(store: ref.watch(secureStoreProvider)),
+final archiveServiceProvider = Provider<ArchiveService>(
+  (ref) => ArchiveService(
+    localDb: ref.watch(localDbProvider),
+    thumbCache: ref.watch(thumbCacheProvider),
+  ),
 );
 
 final syncEngineProvider = Provider<SyncEngine>(
   (ref) => SyncEngine(
-    youtube: ref.watch(youtubeApiProvider),
-    firestore: ref.watch(firestoreClientProvider),
+    innertube: ref.watch(innertubeClientProvider),
     thumbnails: ref.watch(thumbnailProcessorProvider),
     localDb: ref.watch(localDbProvider),
     thumbCache: ref.watch(thumbCacheProvider),
   ),
 );
 
-// Auth state
+// Unified single-login account state
 class AccountSnapshot {
-  const AccountSnapshot({
-    this.googleCreds,
-    this.firebaseProjectId = '',
-    this.ytmAuth,
-    this.oauthClientId = '',
-  });
+  const AccountSnapshot({this.session});
 
-  final OAuthCredentials? googleCreds;
-  final String firebaseProjectId;
-  final YtmBrowserAuth? ytmAuth;
-  final String oauthClientId;
+  final GoogleBrowserSession? session;
 
-  bool get isGoogleConnected => googleCreds != null && googleCreds!.accessToken.isNotEmpty;
-  bool get isFirebaseConfigured => firebaseProjectId.trim().isNotEmpty;
-  bool get isYtmConnected => ytmAuth != null && ytmAuth!.cookie.isNotEmpty;
+  bool get hasMusic => session?.hasMusic ?? false;
+  bool get hasYoutube => session?.hasYoutube ?? false;
+  bool get hasDrive => session?.hasDrive ?? false;
+  bool get isConnected => hasMusic || hasYoutube;
 }
 
 class AccountController extends AsyncNotifier<AccountSnapshot> {
   @override
   Future<AccountSnapshot> build() async {
     final store = ref.read(secureStoreProvider);
-    return AccountSnapshot(
-      googleCreds: await store.readOAuthCredentials(),
-      firebaseProjectId: await store.readFirebaseProjectId(),
-      ytmAuth: await store.readYtmBrowserAuth(),
-      oauthClientId: await store.readOAuthClientId(),
-    );
+    return AccountSnapshot(session: await store.readBrowserSession());
   }
 
   Future<void> reload() async {
@@ -142,27 +133,23 @@ class AccountController extends AsyncNotifier<AccountSnapshot> {
     state = AsyncData(await build());
   }
 
-  Future<void> setFirebaseProjectId(String id) async {
-    final store = ref.read(secureStoreProvider);
-    await store.writeFirebaseProjectId(id);
-    await reload();
+  Future<void> saveSession(GoogleBrowserSession session) async {
+    await ref.read(secureStoreProvider).writeBrowserSession(session);
+    state = AsyncData(AccountSnapshot(session: session));
+    ref.invalidate(cloudLibraryProvider);
   }
 
-  Future<void> saveYtmAuth(YtmBrowserAuth auth) async {
-    final store = ref.read(secureStoreProvider);
-    await store.writeYtmBrowserAuth(auth);
-    await reload();
-  }
-
-  Future<void> clearYtmAuth() async {
-    final store = ref.read(secureStoreProvider);
-    await store.clearYtmBrowserAuth();
-    await reload();
-  }
-
-  Future<void> signOutGoogle() async {
-    await ref.read(googleOAuthProvider).signOut();
-    await reload();
+  /// Clears stored cookies only — never deletes local SQLite or `.tvault.zip` archives!
+  Future<void> signOut() async {
+    if (Platform.isAndroid) {
+      try {
+        const channel = MethodChannel('dev.voidspace.tubevault/cookies');
+        await channel.invokeMethod<bool>('clearCookies');
+      } catch (_) {}
+    }
+    await ref.read(secureStoreProvider).clearBrowserSession();
+    state = const AsyncData(AccountSnapshot());
+    ref.invalidate(cloudLibraryProvider);
   }
 }
 
@@ -191,27 +178,443 @@ final allDownedVideosProvider = FutureProvider<List<VideoSnapshot>>((ref) {
   return ref.watch(localDbProvider).getAllDownedVideos(searchQuery: q);
 });
 
-// Sync progress & runner
+// Archive & Google Drive sync state (serialized behind a FIFO async mutex)
+class ArchiveState {
+  const ArchiveState({
+    this.config = const BackupConfig(),
+    this.isBusy = false,
+    this.progress = 0.0,
+    this.statusMessage = '',
+    this.error,
+  });
+
+  final BackupConfig config;
+  final bool isBusy;
+  final double progress;
+  final String statusMessage;
+  final String? error;
+
+  ArchiveState copyWith({
+    BackupConfig? config,
+    bool? isBusy,
+    double? progress,
+    String? statusMessage,
+    String? error,
+    bool clearError = false,
+  }) =>
+      ArchiveState(
+        config: config ?? this.config,
+        isBusy: isBusy ?? this.isBusy,
+        progress: progress ?? this.progress,
+        statusMessage: statusMessage ?? this.statusMessage,
+        error: clearError ? null : (error ?? this.error),
+      );
+}
+
+class ArchiveController extends Notifier<ArchiveState> {
+  Future<void> _mutexTail = Future<void>.value();
+  static const int maxConflictRetries = 2;
+
+  @override
+  ArchiveState build() {
+    unawaited(_loadConfig());
+    return const ArchiveState();
+  }
+
+  Future<void> _loadConfig() async {
+    final cfg = await ref.read(secureStoreProvider).readBackupConfig();
+    state = state.copyWith(config: cfg);
+  }
+
+  Future<T> _runLocked<T>(Future<T> Function() action) {
+    final completer = Completer<T>();
+    _mutexTail = _mutexTail.then((_) async {
+      try {
+        completer.complete(await action());
+      } catch (e, st) {
+        completer.completeError(e, st);
+      }
+    });
+    return completer.future;
+  }
+
+  Future<void> setDriveSyncEnabled(bool enabled) async {
+    final next = state.config.copyWith(driveSyncEnabled: enabled);
+    await ref.read(secureStoreProvider).writeBackupConfig(next);
+    state = state.copyWith(config: next, clearError: true);
+  }
+
+  /// Called by SyncController after SQLite changes; never blocks or breaks YT Music uploader.
+  Future<void> handlePostSync({required String semanticHash, required bool changed}) async {
+    final cfg = await ref.read(secureStoreProvider).readBackupConfig();
+    if (!changed && cfg.localSemanticHash == semanticHash && cfg.localArchiveSizeBytes > 0) {
+      state = state.copyWith(
+        config: cfg,
+        statusMessage: 'Archive already up to date (unchanged).',
+        clearError: true,
+      );
+      return;
+    }
+    await rebuildLocalArchive();
+    final afterCfg = await ref.read(secureStoreProvider).readBackupConfig();
+    final session = await ref.read(secureStoreProvider).readBrowserSession();
+    if (afterCfg.driveSyncEnabled && session != null && session.hasDrive) {
+      await syncDriveNow();
+    }
+  }
+
+  Future<void> rebuildLocalArchive({bool force = false}) => _runLocked(() async {
+        final store = ref.read(secureStoreProvider);
+        final cfg = await store.readBackupConfig();
+        final currentHash = await ref.read(localDbProvider).computeSemanticHash();
+        if (!force &&
+            cfg.localSemanticHash == currentHash &&
+            cfg.localArchivePath.isNotEmpty &&
+            cfg.localArchiveSizeBytes > 0) {
+          state = state.copyWith(
+            config: cfg,
+            statusMessage: 'Local .tvault.zip already matches current database.',
+            clearError: true,
+          );
+          return;
+        }
+
+        state = state.copyWith(
+          isBusy: true,
+          progress: 0.0,
+          statusMessage: 'Building tubevault-archive.tvault.zip...',
+          clearError: true,
+        );
+        try {
+          final res = await ref.read(archiveServiceProvider).exportRollingArchive();
+          final updated = cfg.copyWith(
+            localArchivePath: res.path,
+            localArchiveUri: res.uri,
+            localArchiveSizeBytes: res.sizeBytes,
+            localSemanticHash: res.manifest.semanticHash,
+            localUpdatedAt: DateTime.now().toUtc(),
+          );
+          await store.writeBackupConfig(updated);
+          final missNote = res.manifest.missingThumbCount > 0
+              ? ' (${res.manifest.missingThumbCount} missing thumb(s) skipped)'
+              : '';
+          state = state.copyWith(
+            config: updated,
+            isBusy: false,
+            progress: 1.0,
+            statusMessage:
+                'Saved ${res.manifest.playlistCount} playlists, ${res.manifest.videoCount} videos$missNote.',
+            clearError: true,
+          );
+        } catch (e) {
+          state = state.copyWith(
+            isBusy: false,
+            statusMessage: 'Archive export failed.',
+            error: e.toString(),
+          );
+        }
+      });
+
+  Future<void> importArchiveFile(String zipPath) => _runLocked(() async {
+        state = state.copyWith(
+          isBusy: true,
+          progress: 0.0,
+          statusMessage: 'Validating archive (pre-flight check)...',
+          clearError: true,
+        );
+        try {
+          final res = await ref.read(archiveServiceProvider).importAndMergeArchive(zipPath);
+          ref.invalidate(playlistsProvider);
+          ref.invalidate(allDownedVideosProvider);
+          state = state.copyWith(
+            isBusy: false,
+            progress: 1.0,
+            statusMessage:
+                'Merged ${res.playlists} playlists, ${res.videos} videos, ${res.thumbsCopied} new thumbnails.',
+            clearError: true,
+          );
+        } catch (e) {
+          state = state.copyWith(
+            isBusy: false,
+            statusMessage: 'Archive import failed (local DB untouched).',
+            error: e.toString(),
+          );
+          return;
+        }
+        // Rebuild local rolling zip to reflect merged state.
+        unawaited(rebuildLocalArchive(force: true));
+      });
+
+  Future<void> shareArchive() async {
+    final target = state.config.localArchiveUri.isNotEmpty
+        ? state.config.localArchiveUri
+        : state.config.localArchivePath;
+    if (target.isEmpty) {
+      await rebuildLocalArchive(force: true);
+    }
+    final cfg = await ref.read(secureStoreProvider).readBackupConfig();
+    final finalTarget = cfg.localArchiveUri.isNotEmpty ? cfg.localArchiveUri : cfg.localArchivePath;
+    if (finalTarget.isEmpty) return;
+    try {
+      await ref.read(archiveServiceProvider).shareArchive(pathOrUri: finalTarget);
+    } catch (e) {
+      state = state.copyWith(error: 'Share failed: $e');
+    }
+  }
+
+  /// Conflict-safe bounded pull-merge-push (`maxConflictRetries = 2`).
+  /// Drive errors never affect YT Music uploads or local playlist archiving.
+  Future<void> syncDriveNow() => _runLocked(() async {
+        final store = ref.read(secureStoreProvider);
+        final session = await store.readBrowserSession();
+        if (session == null || !session.hasDrive) {
+          state = state.copyWith(
+            error: 'Google Drive session not captured yet. Sign in once in Accounts.',
+          );
+          return;
+        }
+
+        final drive = ref.read(driveWebClientProvider);
+        final archiveSvc = ref.read(archiveServiceProvider);
+        var cfg = await store.readBackupConfig();
+
+        state = state.copyWith(
+          isBusy: true,
+          progress: 0.0,
+          statusMessage: 'Connecting to Google Drive...',
+          clearError: true,
+        );
+
+        try {
+          // Ensure staged local zip exists & reflects current SQLite state.
+          final currentHash = await ref.read(localDbProvider).computeSemanticHash();
+          final existingStaged = await archiveSvc.getStagedLocalZipFile();
+          File stagedZip;
+          if (existingStaged == null || cfg.localSemanticHash != currentHash) {
+            state = state.copyWith(statusMessage: 'Updating local .tvault.zip before Drive sync...');
+            final built = await archiveSvc.exportRollingArchive();
+            stagedZip = built.localCopy;
+            cfg = cfg.copyWith(
+              localArchivePath: built.path,
+              localArchiveUri: built.uri,
+              localArchiveSizeBytes: built.sizeBytes,
+              localSemanticHash: built.manifest.semanticHash,
+              localUpdatedAt: DateTime.now().toUtc(),
+            );
+            await store.writeBackupConfig(cfg);
+          } else {
+            stagedZip = existingStaged;
+          }
+
+          final folderId = cfg.driveFolderId.isNotEmpty
+              ? cfg.driveFolderId
+              : await drive.findOrCreateFolder(session, folderName: 'TubeVault');
+
+          final remote = await drive.findFileInFolder(
+            session,
+            folderId: folderId,
+            fileName: archiveFileName,
+          );
+
+          // Fast skip when remote exists and nothing changed locally OR remotely.
+          final remoteUnchanged = remote == null ||
+              cfg.driveSyncedModifiedTime.isEmpty ||
+              remote.modifiedTime == cfg.driveSyncedModifiedTime;
+          if (remote != null &&
+              remoteUnchanged &&
+              cfg.driveSyncedSemanticHash == cfg.localSemanticHash) {
+            state = state.copyWith(
+              config: cfg.copyWith(driveFolderId: folderId, driveFileId: remote.fileId),
+              isBusy: false,
+              progress: 1.0,
+              statusMessage: 'Google Drive backup is already up to date.',
+              clearError: true,
+            );
+            return;
+          }
+
+          // Remote changed by another device -> pull, pre-flight validate, merge, rebuild, push!
+          if (remote != null && !remoteUnchanged) {
+            state = state.copyWith(
+              statusMessage: 'Remote Drive backup changed — pulling & merging safely...',
+            );
+            final tmpBase = await getTemporaryDirectory();
+            final tmpRemote = File(
+              p.join(tmpBase.path, 'drive_pull_${DateTime.now().microsecondsSinceEpoch}.tvault.zip.tmp'),
+            );
+            try {
+              await drive.downloadFile(session, fileId: remote.fileId, destFile: tmpRemote);
+              await archiveSvc.importAndMergeArchive(tmpRemote.path);
+              ref.invalidate(playlistsProvider);
+              ref.invalidate(allDownedVideosProvider);
+              final rebuilt = await archiveSvc.exportRollingArchive();
+              stagedZip = rebuilt.localCopy;
+              cfg = cfg.copyWith(
+                localArchivePath: rebuilt.path,
+                localArchiveUri: rebuilt.uri,
+                localArchiveSizeBytes: rebuilt.sizeBytes,
+                localSemanticHash: rebuilt.manifest.semanticHash,
+                localUpdatedAt: DateTime.now().toUtc(),
+              );
+              await store.writeBackupConfig(cfg);
+            } catch (e) {
+              // Corrupt remote: abort push rather than overwriting or corrupting DB!
+              state = state.copyWith(
+                isBusy: false,
+                statusMessage: 'Drive sync aborted: remote backup could not be validated.',
+                error: '$e',
+              );
+              return;
+            } finally {
+              try {
+                if (await tmpRemote.exists()) await tmpRemote.delete();
+              } catch (_) {}
+            }
+          }
+
+          // Upload / overwrite rolling zip on Drive.
+          state = state.copyWith(statusMessage: 'Uploading tubevault-archive.tvault.zip to Drive...');
+          final uploaded = await drive.uploadOrUpdateArchive(
+            session,
+            file: stagedZip,
+            folderId: folderId,
+            fileName: archiveFileName,
+            existingFileId: remote?.fileId,
+            onProgress: (p) => state = state.copyWith(progress: p),
+          );
+
+          final updatedCfg = cfg.copyWith(
+            driveFolderId: folderId,
+            driveFileId: uploaded.fileId,
+            driveSyncedSemanticHash: cfg.localSemanticHash,
+            driveSyncedModifiedTime: uploaded.modifiedTime,
+            driveLastSyncedAt: DateTime.now().toUtc(),
+          );
+          await store.writeBackupConfig(updatedCfg);
+          state = state.copyWith(
+            config: updatedCfg,
+            isBusy: false,
+            progress: 1.0,
+            statusMessage: 'Synced to Google Drive (TubeVault/$archiveFileName).',
+            clearError: true,
+          );
+        } catch (e) {
+          state = state.copyWith(
+            isBusy: false,
+            statusMessage: 'Google Drive sync failed (local backup is safe).',
+            error: e.toString(),
+          );
+        }
+      });
+
+  Future<void> restoreFromDrive() => _runLocked(() async {
+        final store = ref.read(secureStoreProvider);
+        final session = await store.readBrowserSession();
+        if (session == null || !session.hasDrive) {
+          state = state.copyWith(error: 'Sign in with Google Drive session first.');
+          return;
+        }
+        final drive = ref.read(driveWebClientProvider);
+        final archiveSvc = ref.read(archiveServiceProvider);
+        state = state.copyWith(
+          isBusy: true,
+          progress: 0.0,
+          statusMessage: 'Looking up Drive backup...',
+          clearError: true,
+        );
+        File? tmpRemote;
+        try {
+          final cfg = await store.readBackupConfig();
+          final folderId = cfg.driveFolderId.isNotEmpty
+              ? cfg.driveFolderId
+              : await drive.findOrCreateFolder(session, folderName: 'TubeVault');
+          final remote = await drive.findFileInFolder(
+            session,
+            folderId: folderId,
+            fileName: archiveFileName,
+          );
+          if (remote == null) {
+            state = state.copyWith(
+              isBusy: false,
+              statusMessage: 'No TubeVault backup found on Google Drive yet.',
+            );
+            return;
+          }
+          final tmpBase = await getTemporaryDirectory();
+          tmpRemote = File(
+            p.join(tmpBase.path, 'drive_restore_${DateTime.now().microsecondsSinceEpoch}.tvault.zip.tmp'),
+          );
+          state = state.copyWith(statusMessage: 'Downloading backup from Drive...');
+          await drive.downloadFile(session, fileId: remote.fileId, destFile: tmpRemote);
+          state = state.copyWith(statusMessage: 'Validating & merging backup...');
+          final res = await archiveSvc.importAndMergeArchive(tmpRemote.path);
+          ref.invalidate(playlistsProvider);
+          ref.invalidate(allDownedVideosProvider);
+          final rebuilt = await archiveSvc.exportRollingArchive();
+          final updated = cfg.copyWith(
+            driveFolderId: folderId,
+            driveFileId: remote.fileId,
+            driveSyncedModifiedTime: remote.modifiedTime,
+            driveSyncedSemanticHash: rebuilt.manifest.semanticHash,
+            driveLastSyncedAt: DateTime.now().toUtc(),
+            localArchivePath: rebuilt.path,
+            localArchiveUri: rebuilt.uri,
+            localArchiveSizeBytes: rebuilt.sizeBytes,
+            localSemanticHash: rebuilt.manifest.semanticHash,
+            localUpdatedAt: DateTime.now().toUtc(),
+          );
+          await store.writeBackupConfig(updated);
+          state = state.copyWith(
+            config: updated,
+            isBusy: false,
+            progress: 1.0,
+            statusMessage:
+                'Restored ${res.playlists} playlists, ${res.videos} videos, ${res.thumbsCopied} thumbs.',
+            clearError: true,
+          );
+        } catch (e) {
+          state = state.copyWith(
+            isBusy: false,
+            statusMessage: 'Drive restore failed (local DB untouched).',
+            error: e.toString(),
+          );
+        } finally {
+          if (tmpRemote != null) {
+            try {
+              if (await tmpRemote.exists()) await tmpRemote.delete();
+            } catch (_) {}
+          }
+        }
+      });
+
+  void clearError() => state = state.copyWith(clearError: true);
+}
+
+final archiveControllerProvider = NotifierProvider<ArchiveController, ArchiveState>(
+  ArchiveController.new,
+);
+
+// Sync progress & runner (decoupled from archive/Drive side effects)
 class SyncController extends Notifier<SyncProgress> {
   @override
   SyncProgress build() => const SyncProgress(stage: 'Idle');
 
-  Future<SyncSummary?> syncOne(PlaylistSnapshot playlist) async {
+  Future<SyncSummary?> syncOne(PlaylistSnapshot playlist, {bool deepRefresh = false}) async {
     if (state.isRunning) return null;
     state = SyncProgress(
-      stage: 'Authenticating...',
+      stage: 'Checking session...',
       playlistTitle: playlist.title,
       isRunning: true,
     );
     try {
-      final oauth = ref.read(googleOAuthProvider);
-      final token = await oauth.getValidAccessToken();
-      final projectId = await ref.read(secureStoreProvider).readFirebaseProjectId();
+      final session = await ref.read(secureStoreProvider).readBrowserSession();
+      if (session == null || !session.hasYoutube) {
+        throw StateError('Sign in once in Accounts to sync YouTube playlists.');
+      }
       final summary = await ref.read(syncEngineProvider).syncPlaylist(
-            accessToken: token,
-            tokenProvider: oauth.getValidAccessToken,
+            session: session,
             playlist: playlist,
-            firebaseProjectId: projectId.isEmpty ? null : projectId,
+            deepRefresh: deepRefresh,
             onProgress: (p) => state = p,
           );
       state = SyncProgress(
@@ -223,6 +626,12 @@ class SyncController extends Notifier<SyncProgress> {
       );
       ref.invalidate(playlistsProvider);
       ref.invalidate(allDownedVideosProvider);
+      unawaited(
+        ref.read(archiveControllerProvider.notifier).handlePostSync(
+              semanticHash: summary.semanticHash,
+              changed: summary.changed,
+            ),
+      );
       return summary;
     } catch (e) {
       state = SyncProgress(stage: 'Sync failed', playlistTitle: playlist.title, error: e.toString());
@@ -230,25 +639,29 @@ class SyncController extends Notifier<SyncProgress> {
     }
   }
 
-  Future<List<SyncSummary>> syncAll() async {
+  Future<List<SyncSummary>> syncAll({bool deepRefresh = false}) async {
     if (state.isRunning) return const [];
     final playlists = await ref.read(localDbProvider).getPlaylists();
     if (playlists.isEmpty) return const [];
 
     final summaries = <SyncSummary>[];
     try {
-      final oauth = ref.read(googleOAuthProvider);
-      final token = await oauth.getValidAccessToken();
-      final projectId = await ref.read(secureStoreProvider).readFirebaseProjectId();
+      final session = await ref.read(secureStoreProvider).readBrowserSession();
+      if (session == null || !session.hasYoutube) {
+        throw StateError('Sign in once in Accounts to sync YouTube playlists.');
+      }
+      var anyChanged = false;
+      var latestHash = '';
       for (final pl in playlists) {
         final s = await ref.read(syncEngineProvider).syncPlaylist(
-              accessToken: token,
-              tokenProvider: oauth.getValidAccessToken,
+              session: session,
               playlist: pl,
-              firebaseProjectId: projectId.isEmpty ? null : projectId,
+              deepRefresh: deepRefresh,
               onProgress: (p) => state = p,
             );
         summaries.add(s);
+        if (s.changed) anyChanged = true;
+        latestHash = s.semanticHash;
       }
       final totalDown = summaries.fold<int>(0, (acc, e) => acc + e.newlyDowned);
       state = SyncProgress(
@@ -257,6 +670,12 @@ class SyncController extends Notifier<SyncProgress> {
       );
       ref.invalidate(playlistsProvider);
       ref.invalidate(allDownedVideosProvider);
+      unawaited(
+        ref.read(archiveControllerProvider.notifier).handlePostSync(
+              semanticHash: latestHash,
+              changed: anyChanged,
+            ),
+      );
     } catch (e) {
       state = SyncProgress(stage: 'Sync failed', error: e.toString());
     }
@@ -270,36 +689,16 @@ final syncControllerProvider = NotifierProvider<SyncController, SyncProgress>(
   SyncController.new,
 );
 
-// Thumbnail loader keyed by value-equality record (avoids redundant disk/network reads on rebuild)
+// Thumbnail loader (100% local disk cache — zero cloud egress, value-equality record key!)
 typedef ThumbnailCacheKey = ({String playlistId, String videoId, String sha256});
 
 final thumbnailLoaderProvider =
     FutureProvider.family<Uint8List?, ThumbnailCacheKey>((ref, key) async {
   if (key.sha256.isEmpty) return null;
-  final cache = ref.read(thumbCacheProvider);
-  final cached = await cache.read(key.videoId, key.sha256);
-  if (cached != null) return cached;
-
-  final projectId = await ref.read(secureStoreProvider).readFirebaseProjectId();
-  if (projectId.isEmpty) return null;
-  try {
-    final token = await ref.read(googleOAuthProvider).getValidAccessToken();
-    final bytes = await ref.read(firestoreClientProvider).fetchThumbnailBytes(
-          projectId: projectId,
-          accessToken: token,
-          playlistId: key.playlistId,
-          videoId: key.videoId,
-        );
-    if (bytes != null) {
-      await cache.write(key.videoId, key.sha256, bytes);
-    }
-    return bytes;
-  } catch (_) {
-    return null;
-  }
+  return ref.read(thumbCacheProvider).read(key.videoId, key.sha256);
 });
 
-// Upload Queue Controller
+// Upload Queue Controller (completely independent of Google Drive sync health)
 class UploadQueueState {
   const UploadQueueState({
     this.items = const [],
@@ -329,7 +728,8 @@ class UploadQueueState {
   final int cloudMatchedCount;
   final int cloudTotalCount;
 
-  int get selectedCount => items.where((e) => e.selected && e.status != UploadStatus.unsupported).length;
+  int get selectedCount =>
+      items.where((e) => e.selected && e.status != UploadStatus.unsupported).length;
   int get succeededCount => items.where((e) => e.status == UploadStatus.succeeded).length;
   int get duplicateCount => items.where((e) => e.status == UploadStatus.skippedDuplicate).length;
   int get failedCount => items.where((e) => e.status == UploadStatus.failed).length;
@@ -391,18 +791,26 @@ class _SimpleSemaphore {
 
 class UploadQueueController extends Notifier<UploadQueueState> {
   static const _wakelockChannel = MethodChannel('dev.voidspace.tubevault/wakelock');
+  static const int minSongSizeBytes = 500 * 1024; // 500 KB
+  static const int minSongDurationMs = 45 * 1000; // 45 s
+
   bool _cancelRequested = false;
   ({Map<String, Set<String>> artistsByTitle, Set<String> titles})? _cloudIndex;
 
-  /// Applies already-loaded cloud tracks (e.g. from the Library tab) so songs
-  /// already in YouTube Music are auto-unchecked immediately without an extra scan!
+  /// Skips ringtones, notifications, and game SFX during bulk library/folder scans.
+  /// Size must be >= 500 KB, and when duration is known (> 0) it must be > 45 s.
+  static bool passesMusicFilter({required int sizeBytes, int durationMs = 0}) {
+    if (sizeBytes < minSongSizeBytes) return false;
+    if (durationMs > 0 && durationMs <= minSongDurationMs) return false;
+    return true;
+  }
+
   void applyCloudTracks(List<CloudUploadedTrack> cloudTracks) {
     if (cloudTracks.isEmpty) return;
     _cloudIndex = YtmLibraryClient.buildMatchIndex(cloudTracks);
     var matched = 0;
     final updated = state.items.map((item) {
-      final isMatch = YtmLibraryClient.matchesCloudIndex(item, _cloudIndex!);
-      if (isMatch) {
+      if (YtmLibraryClient.matchesCloudIndex(item, _cloudIndex!)) {
         matched++;
         return item.copyWith(
           inCloudLibrary: true,
@@ -451,16 +859,11 @@ class UploadQueueController extends Notifier<UploadQueueState> {
     state = state.copyWith(items: updated, autoConvertToM4a: enabled);
   }
 
-  void setConcurrency(int count) {
-    final clamped = count.clamp(1, 8);
-    state = state.copyWith(concurrency: clamped);
-  }
+  void setConcurrency(int count) => state = state.copyWith(concurrency: count.clamp(1, 8));
 
   void setSkipCloudDuplicates(bool enabled) {
     final updated = state.items.map((item) {
-      if (item.inCloudLibrary) {
-        return item.copyWith(selected: !enabled);
-      }
+      if (item.inCloudLibrary) return item.copyWith(selected: !enabled);
       return item;
     }).toList();
     state = state.copyWith(items: updated, skipCloudDuplicates: enabled);
@@ -468,9 +871,7 @@ class UploadQueueController extends Notifier<UploadQueueState> {
 
   void toggleItemSelected(String path) {
     final updated = state.items.map((item) {
-      if (item.path == path) {
-        return item.copyWith(selected: !item.selected);
-      }
+      if (item.path == path) return item.copyWith(selected: !item.selected);
       return item;
     }).toList();
     state = state.copyWith(items: updated);
@@ -509,14 +910,12 @@ class UploadQueueController extends Notifier<UploadQueueState> {
     state = state.copyWith(items: updated, statusMessage: 'Re-queued failed tracks.');
   }
 
-  /// Cross-device scan: fetches ALL songs already uploaded to YouTube Music and
-  /// unselects matching local tracks automatically when `skipCloudDuplicates` is ON.
   Future<void> scanCloudLibraryAndMatch() async {
     if (state.isScanningCloud) return;
-    final auth = await ref.read(secureStoreProvider).readYtmBrowserAuth();
-    if (auth == null || auth.cookie.isEmpty) {
+    final session = await ref.read(secureStoreProvider).readBrowserSession();
+    if (session == null || !session.hasMusic) {
       state = state.copyWith(
-        statusMessage: 'Connect your YouTube Music session in Accounts first.',
+        statusMessage: 'Sign in once in Accounts first.',
       );
       return;
     }
@@ -528,7 +927,7 @@ class UploadQueueController extends Notifier<UploadQueueState> {
 
     try {
       final cloudTracks = await ref.read(ytmLibraryClientProvider).fetchUploadedSongs(
-            auth,
+            session,
             limit: null,
             onProgress: (count) {
               state = state.copyWith(
@@ -540,8 +939,7 @@ class UploadQueueController extends Notifier<UploadQueueState> {
 
       var matched = 0;
       final updated = state.items.map((item) {
-        final isMatch = YtmLibraryClient.matchesCloudIndex(item, _cloudIndex!);
-        if (isMatch) {
+        if (YtmLibraryClient.matchesCloudIndex(item, _cloudIndex!)) {
           matched++;
           return item.copyWith(
             inCloudLibrary: true,
@@ -566,17 +964,6 @@ class UploadQueueController extends Notifier<UploadQueueState> {
         statusMessage: 'Cloud scan failed: $e',
       );
     }
-  }
-
-  static const int minSongSizeBytes = 500 * 1024; // 500 KB
-  static const int minSongDurationMs = 45 * 1000; // 45 s
-
-  /// Skips ringtones, notifications, and game SFX during bulk library/folder scans.
-  /// Size must be >= 500 KB, and when duration is known (> 0) it must be > 45 s.
-  static bool passesMusicFilter({required int sizeBytes, int durationMs = 0}) {
-    if (sizeBytes < minSongSizeBytes) return false;
-    if (durationMs > 0 && durationMs <= minSongDurationMs) return false;
-    return true;
   }
 
   Future<void> addDiscoveredItems(List<DiscoveredAudioItem> discovered) async {
@@ -637,7 +1024,6 @@ class UploadQueueController extends Notifier<UploadQueueState> {
         statusMessage:
             'Added ${added.length} track(s)${matched > 0 ? ' ($matched already in cloud & deselected)' : ''}$filterNote.',
       );
-      // If cloud library wasn't indexed yet, apply cached Library data or scan automatically!
       if (_cloudIndex == null) {
         final cached = ref.read(cloudLibraryProvider).value;
         if (cached != null && cached.isNotEmpty) {
@@ -694,9 +1080,7 @@ class UploadQueueController extends Notifier<UploadQueueState> {
         statusMessage: 'Added ${added.length} file(s) to queue$filterNote.',
       );
     } else if (filteredOut > 0) {
-      state = state.copyWith(
-        statusMessage: 'No songs added$filterNote.',
-      );
+      state = state.copyWith(statusMessage: 'No songs added$filterNote.');
     }
   }
 
@@ -781,11 +1165,9 @@ class UploadQueueController extends Notifier<UploadQueueState> {
 
   Future<void> startQueue() async {
     if (state.isRunning) return;
-    final auth = await ref.read(secureStoreProvider).readYtmBrowserAuth();
-    if (auth == null || auth.cookie.isEmpty) {
-      state = state.copyWith(
-        statusMessage: 'Connect your YouTube Music browser session in Accounts first.',
-      );
+    final session = await ref.read(secureStoreProvider).readBrowserSession();
+    if (session == null || !session.hasMusic) {
+      state = state.copyWith(statusMessage: 'Sign in once in Accounts first.');
       return;
     }
 
@@ -807,7 +1189,6 @@ class UploadQueueController extends Notifier<UploadQueueState> {
     var nextCursor = 0;
     var authExpired = false;
     final workers = state.concurrency.clamp(1, 8);
-    // Software AAC-LC has no 2-instance cap; 4 concurrent slots keeps 8-core phones busy.
     final convertGate = _SimpleSemaphore(4);
 
     state = state.copyWith(
@@ -829,7 +1210,6 @@ class UploadQueueController extends Notifier<UploadQueueState> {
         final i = nextCursor++;
         if (i >= state.items.length) return;
 
-        // Re-read live item state so toggling checkboxes DURING upload works immediately!
         final item = state.items[i];
         if (!item.selected) continue;
         if (item.status != UploadStatus.queued &&
@@ -845,8 +1225,6 @@ class UploadQueueController extends Notifier<UploadQueueState> {
         void updateItem(UploadItem next, {String? message, bool setActive = false}) {
           final copy = [...state.items];
           if (i < copy.length) copy[i] = next;
-          // Keep Follow Current strictly calm during parallel uploads: track the
-          // LOWEST index currently uploading/converting so it never bounces back & forth!
           var nextActive = state.activeIndex;
           if (setActive) {
             final leading = copy.indexWhere(
@@ -865,8 +1243,6 @@ class UploadQueueController extends Notifier<UploadQueueState> {
         try {
           File? sourceFile;
           if (item.path.startsWith('content://')) {
-            // Fast path: read MediaStore.DATA directly when Android allows POSIX access
-            // (eliminates ~47 GB of temp file copies & flash writes on large libraries!).
             if (item.localPath.isNotEmpty) {
               try {
                 final direct = File(item.localPath);
@@ -901,7 +1277,6 @@ class UploadQueueController extends Notifier<UploadQueueState> {
             }
           }
 
-          // Hardware-accelerated SHA-256 on Android (background thread, never blocks UI isolate).
           final String sha;
           if (item.sha256.isNotEmpty) {
             sha = item.sha256;
@@ -910,6 +1285,7 @@ class UploadQueueController extends Notifier<UploadQueueState> {
           } else {
             sha = await sha256FileInBackground(sourceFile.path);
           }
+
           if (await localDb.isHashUploaded(sha)) {
             processed++;
             updateItem(
@@ -960,12 +1336,10 @@ class UploadQueueController extends Notifier<UploadQueueState> {
 
               tempConverted = await converter.convertToM4a(inputFile: sourceFile);
               uploadFile = tempConverted;
-              final outPath = uploadFile.path;
 
-              // Copy tags & album art via top-level isolate helper (no controller `this` capture).
               await copyAudioTagsInBackground(
                 srcPath: srcPath,
-                outPath: outPath,
+                outPath: uploadFile.path,
                 fallbackTitle: fallbackTitle,
                 fallbackArtist: fallbackArtist,
                 fallbackAlbum: fallbackAlbum,
@@ -989,7 +1363,7 @@ class UploadQueueController extends Notifier<UploadQueueState> {
           var lastProgressAt = 0;
           final result = await uploader.uploadSong(
             file: uploadFile,
-            auth: auth,
+            auth: session,
             onProgress: (progress) {
               final nowMs = DateTime.now().millisecondsSinceEpoch;
               if (progress < 1.0 && (nowMs - lastProgressAt) < 250) return;
@@ -1059,7 +1433,6 @@ class UploadQueueController extends Notifier<UploadQueueState> {
 
     try {
       await Future.wait(List.generate(workers, (_) => runWorker()));
-
       state = state.copyWith(
         isRunning: false,
         activeIndex: -1,
@@ -1082,9 +1455,9 @@ final uploadQueueProvider = NotifierProvider<UploadQueueController, UploadQueueS
   UploadQueueController.new,
 );
 
-// Cloud uploaded tracks from music.youtube.com (full paginated fetch)
+// Cloud uploaded tracks from music.youtube.com (completely independent of Drive)
 final cloudLibraryProvider = FutureProvider<List<CloudUploadedTrack>>((ref) async {
-  final auth = await ref.read(secureStoreProvider).readYtmBrowserAuth();
-  if (auth == null || auth.cookie.isEmpty) return const [];
-  return ref.read(ytmLibraryClientProvider).fetchUploadedSongs(auth, limit: null);
+  final session = await ref.read(secureStoreProvider).readBrowserSession();
+  if (session == null || !session.hasMusic) return const [];
+  return ref.read(ytmLibraryClientProvider).fetchUploadedSongs(session, limit: null);
 });

@@ -26,8 +26,8 @@ class CloudLibraryScreen extends ConsumerWidget {
     );
     if (confirm != true) return;
     try {
-      final auth = await ref.read(secureStoreProvider).readYtmBrowserAuth();
-      if (auth == null) return;
+      final auth = await ref.read(secureStoreProvider).readBrowserSession();
+      if (auth == null || !auth.hasMusic) return;
       await ref.read(ytmLibraryClientProvider).deleteUploadedTrack(auth, track.entityId);
       ref.invalidate(cloudLibraryProvider);
       if (context.mounted) {
@@ -60,7 +60,7 @@ class CloudLibraryScreen extends ConsumerWidget {
           ),
         ],
       ),
-      body: !(account?.isYtmConnected ?? false)
+      body: !(account?.hasMusic ?? false)
           ? Center(
               child: Padding(
                 padding: const EdgeInsets.all(32),
