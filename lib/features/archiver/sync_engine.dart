@@ -198,23 +198,34 @@ class SyncEngine {
     if (detail.privacyStatus == 'private') {
       return (status: VideoStatus.privateVideo, reason: 'Video was made private');
     }
-    if (userRegionCode.isNotEmpty &&
-        detail.regionBlocked.contains(userRegionCode.toUpperCase())) {
-      return (
-        status: VideoStatus.regionBlocked,
-        reason: 'Blocked in region ${userRegionCode.toUpperCase()}',
-      );
+    if (detail.uploadStatus == 'deleted') {
+      return (status: VideoStatus.deleted, reason: 'Deleted on YouTube');
+    }
+    if (detail.uploadStatus == 'rejected' || detail.uploadStatus == 'failed') {
+      return (status: VideoStatus.unavailable, reason: 'Upload ${detail.uploadStatus} on YouTube');
+    }
+    if (userRegionCode.isNotEmpty) {
+      final cc = userRegionCode.toUpperCase();
+      if (detail.regionBlocked.contains(cc)) {
+        return (status: VideoStatus.regionBlocked, reason: 'Blocked in region $cc');
+      }
+      if (detail.regionAllowed.isNotEmpty && !detail.regionAllowed.contains(cc)) {
+        return (status: VideoStatus.regionBlocked, reason: 'Not allowed in region $cc');
+      }
     }
     return (status: VideoStatus.available, reason: '');
   }
 
   Future<SyncSummary> syncPlaylist({
     required String accessToken,
+    Future<String> Function()? tokenProvider,
     required PlaylistSnapshot playlist,
     String? firebaseProjectId,
     String userRegionCode = '',
     void Function(SyncProgress progress)? onProgress,
   }) async {
+    Future<String> freshToken() async =>
+        tokenProvider != null ? await tokenProvider() : accessToken;
     final now = DateTime.now().toUtc();
     final hasFirebase = firebaseProjectId != null && firebaseProjectId.trim().isNotEmpty;
 
@@ -224,7 +235,7 @@ class SyncEngine {
       isRunning: true,
     ));
 
-    final items = await _youtube.fetchPlaylistItems(accessToken, playlist.playlistId);
+    final items = await _youtube.fetchPlaylistItems(await freshToken(), playlist.playlistId);
 
     onProgress?.call(SyncProgress(
       stage: 'Fetching video metadata (${items.length} videos)...',
@@ -234,7 +245,7 @@ class SyncEngine {
     ));
 
     final detailsMap = await _youtube.fetchVideoDetailsBatch(
-      accessToken,
+      await freshToken(),
       items.map((e) => e.videoId).toList(),
     );
 
@@ -280,7 +291,7 @@ class SyncEngine {
           if (hasFirebase) {
             await _firestore.upsertThumbnail(
               projectId: firebaseProjectId,
-              accessToken: accessToken,
+              accessToken: await freshToken(),
               playlistId: playlist.playlistId,
               videoId: video.videoId,
               asset: asset,
@@ -300,7 +311,7 @@ class SyncEngine {
       if (hasFirebase) {
         await _firestore.upsertVideo(
           projectId: firebaseProjectId,
-          accessToken: accessToken,
+          accessToken: await freshToken(),
           video: video,
         );
       }
@@ -320,7 +331,7 @@ class SyncEngine {
     if (hasFirebase) {
       await _firestore.upsertPlaylist(
         projectId: firebaseProjectId,
-        accessToken: accessToken,
+        accessToken: await freshToken(),
         playlist: savedPlaylist,
       );
     }

@@ -6,13 +6,67 @@ import '../../core/utils/hash_utils.dart';
 /// Reads and manages uploaded songs in `music.youtube.com` using the internal
 /// `youtubei/v1/browse` (`FEmusic_library_privately_owned_tracks`) and
 /// `music/delete_privately_owned_entity` endpoints from `sigma67/ytmusicapi`.
+///
+/// Resilience features:
+/// - Dynamically extracts `INNERTUBE_API_KEY`, `INNERTUBE_CLIENT_VERSION`, and
+///   `VISITOR_DATA` from `music.youtube.com` if Google rotates the default key.
+/// - Handles multi-tab responses (`tabs[1]`/`tabs[2]`), legacy `nextContinuationData`,
+///   and 2025+ `continuationItemRenderer` (including nested `commandExecutorCommand`).
+/// - Detects HTTP 200 HTML auth redirects & JSON `error` bodies cleanly.
 class YtmLibraryClient {
   YtmLibraryClient({http.Client? client}) : _client = client ?? http.Client();
 
   final http.Client _client;
 
   static const _baseApi = 'https://music.youtube.com/youtubei/v1/';
-  static const _apiKey = 'AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30';
+  static const _defaultApiKey = 'AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30';
+  static const _requestTimeout = Duration(seconds: 30);
+
+  String _apiKey = _defaultApiKey;
+  String? _clientVersion;
+  String? _visitorData;
+
+  /// Attempts to refresh `INNERTUBE_API_KEY`, `INNERTUBE_CLIENT_VERSION`, and
+  /// `VISITOR_DATA` from the live `music.youtube.com` shell HTML (`ytcfg.set`).
+  Future<bool> refreshClientConfig(YtmBrowserAuth auth) async {
+    try {
+      final resp = await _client
+          .get(
+            Uri.parse('https://music.youtube.com/'),
+            headers: {
+              'user-agent': auth.userAgent,
+              'cookie': auth.cookie,
+              'accept-language': 'en-US,en;q=0.9',
+            },
+          )
+          .timeout(_requestTimeout);
+      if (resp.statusCode != 200) return false;
+
+      final keyMatch =
+          RegExp(r'"INNERTUBE_API_KEY"\s*:\s*"([^"]+)"').firstMatch(resp.body);
+      final verMatch =
+          RegExp(r'"INNERTUBE_CLIENT_VERSION"\s*:\s*"([^"]+)"').firstMatch(resp.body);
+      final visMatch =
+          RegExp(r'"VISITOR_DATA"\s*:\s*"([^"]+)"').firstMatch(resp.body);
+
+      var updated = false;
+      if (keyMatch != null && keyMatch.group(1)!.isNotEmpty) {
+        _apiKey = keyMatch.group(1)!;
+        updated = true;
+      }
+      if (verMatch != null && verMatch.group(1)!.isNotEmpty) {
+        _clientVersion = verMatch.group(1)!;
+        updated = true;
+      }
+      if (visMatch != null && visMatch.group(1)!.isNotEmpty) {
+        _visitorData = visMatch.group(1)!;
+        updated = true;
+      }
+      return updated;
+    } catch (_) {
+      return false;
+    }
+  }
 
   Future<List<CloudUploadedTrack>> fetchUploadedSongs(
     YtmBrowserAuth auth, {
@@ -23,15 +77,12 @@ class YtmLibraryClient {
     String? continuation;
     var isLegacyContinuation = false;
     var first = true;
+    var triedKeyRefresh = false;
     final seenTokens = <String>{};
 
     while ((limit == null || tracks.length < limit) && (first || continuation != null)) {
       if (!first && continuation != null && !seenTokens.add(continuation)) break;
 
-      // Matches ytmusicapi get_continuations_2025():
-      // - Page 1 sends `browseId` ONLY.
-      // - Page 2+ (modern continuationItemRenderer) sends `continuation` ONLY (no browseId!).
-      // - Legacy `nextContinuationData` uses ?ctoken=&continuation=&type=next query params.
       final Map<String, Object?> body;
       final String url;
       if (first) {
@@ -43,9 +94,7 @@ class YtmLibraryClient {
       } else if (isLegacyContinuation) {
         final enc = Uri.encodeQueryComponent(continuation!);
         url = '${_baseApi}browse?alt=json&key=$_apiKey&ctoken=$enc&continuation=$enc&type=next';
-        body = {
-          'context': _context(),
-        };
+        body = {'context': _context()};
       } else {
         url = '${_baseApi}browse?alt=json&key=$_apiKey';
         body = {
@@ -53,13 +102,25 @@ class YtmLibraryClient {
           'context': _context(),
         };
       }
-      first = false;
 
-      final resp = await _client.post(
-        Uri.parse(url),
-        headers: _headers(auth),
-        body: jsonEncode(body),
-      );
+      final resp = await _client
+          .post(
+            Uri.parse(url),
+            headers: _headers(auth),
+            body: jsonEncode(body),
+          )
+          .timeout(_requestTimeout);
+
+      // Auto-heal once if Google rotated INNERTUBE_API_KEY / clientVersion.
+      if (!triedKeyRefresh &&
+          (resp.statusCode == 400 || resp.statusCode == 403) &&
+          (resp.body.contains('API_KEY_INVALID') ||
+              resp.body.contains('API key not valid') ||
+              resp.body.contains('client'))) {
+        triedKeyRefresh = true;
+        final refreshed = await refreshClientConfig(auth);
+        if (refreshed) continue; // Retry same page (keeps `first` unchanged!)
+      }
 
       if (resp.statusCode == 401 || resp.statusCode == 403) {
         throw StateError('YouTube Music browser session is invalid or expired (${resp.statusCode}).');
@@ -68,7 +129,8 @@ class YtmLibraryClient {
         throw StateError('Failed to fetch uploaded library (${resp.statusCode}).');
       }
 
-      final json = jsonDecode(resp.body) as Map<String, Object?>;
+      final json = _decodeYoutubeiJson(resp.body);
+      first = false;
       final parsed = _parseShelf(json);
       if (parsed.tracks.isEmpty) break;
       tracks.addAll(parsed.tracks);
@@ -87,7 +149,7 @@ class YtmLibraryClient {
     return value
         .toLowerCase()
         .replaceAll(RegExp(r'\.(mp3|m4a|flac|ogg|wma|wav|aiff|aif|aac|opus|amr)$'), '')
-        .replaceAll(RegExp(r'^\d{1,3}[\s._-]+'), '') // strip leading track numbers like "04. "
+        .replaceAll(RegExp(r'^\d{1,3}[\s._-]+'), '')
         .replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), ' ')
         .trim();
   }
@@ -130,10 +192,8 @@ class YtmLibraryClient {
     final candidateTitles = <String>{
       if (item.title.isNotEmpty) normalizeKey(item.title),
       normalizeKey(item.fileName),
-      // Handle untagged "Artist - Song Title.mp3" filenames cleanly
       if (item.fileName.contains(' - '))
         normalizeKey(item.fileName.split(' - ').sublist(1).join(' - ')),
-      // Also try without stripping leading digits (e.g. "1984.mp3")
       item.title.toLowerCase().replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), ' ').trim(),
     }..remove('');
     final na = normalizeKey(item.artist);
@@ -153,33 +213,54 @@ class YtmLibraryClient {
   Future<void> deleteUploadedTrack(YtmBrowserAuth auth, String entityId) async {
     final cleanId = entityId.replaceFirst('FEmusic_library_privately_owned_release_detail', '');
     final url = '${_baseApi}music/delete_privately_owned_entity?alt=json&key=$_apiKey';
-    final resp = await _client.post(
-      Uri.parse(url),
-      headers: _headers(auth),
-      body: jsonEncode({
-        'entityId': cleanId,
-        'context': _context(),
-      }),
-    );
+    final resp = await _client
+        .post(
+          Uri.parse(url),
+          headers: _headers(auth),
+          body: jsonEncode({
+            'entityId': cleanId,
+            'context': _context(),
+          }),
+        )
+        .timeout(_requestTimeout);
+    if (resp.statusCode == 401 || resp.statusCode == 403) {
+      throw StateError('YouTube Music session expired (${resp.statusCode}). Re-login in Accounts.');
+    }
     if (resp.statusCode >= 300) {
       throw StateError('Failed to delete uploaded song (${resp.statusCode}): ${resp.body}');
     }
-    final json = jsonDecode(resp.body) as Map<String, Object?>;
-    if (json.containsKey('error')) {
-      throw StateError('YouTube Music error: ${json['error']}');
+    _decodeYoutubeiJson(resp.body);
+  }
+
+  Map<String, Object?> _decodeYoutubeiJson(String rawBody) {
+    final trimmed = rawBody.trimLeft();
+    if (trimmed.startsWith('<')) {
+      throw StateError(
+        'YouTube Music returned HTML instead of JSON (session likely expired). Re-login in Accounts.',
+      );
     }
+    final decoded = jsonDecode(trimmed);
+    if (decoded is! Map<String, Object?>) {
+      throw StateError('Unexpected YouTube Music response format.');
+    }
+    if (decoded.containsKey('error')) {
+      throw StateError('YouTube Music API error: ${decoded['error']}');
+    }
+    return decoded;
   }
 
   Map<String, String> _headers(YtmBrowserAuth auth) {
+    final origin = auth.origin.isNotEmpty ? auth.origin : 'https://music.youtube.com';
     final sapisid = HashUtils.extractSapisidFromCookie(auth.cookie);
+    final visitor = auth.visitorId.isNotEmpty ? auth.visitorId : (_visitorData ?? '');
     return {
-      'authorization': HashUtils.buildSapisidHash(sapisid: sapisid, origin: auth.origin),
+      'authorization': HashUtils.buildSapisidHash(sapisid: sapisid, origin: origin),
       'cookie': auth.cookie,
-      'origin': auth.origin,
+      'origin': origin,
       'content-type': 'application/json',
       'user-agent': auth.userAgent,
       'x-goog-authuser': auth.authUser,
-      if (auth.visitorId.isNotEmpty) 'x-goog-visitor-id': auth.visitorId,
+      if (visitor.isNotEmpty) 'x-goog-visitor-id': visitor,
     };
   }
 
@@ -190,7 +271,7 @@ class YtmLibraryClient {
     return {
       'client': {
         'clientName': 'WEB_REMIX',
-        'clientVersion': '1.$date.01.00',
+        'clientVersion': _clientVersion ?? '1.$date.01.00',
       },
       'user': {},
     };
@@ -216,7 +297,6 @@ class YtmLibraryClient {
     ]);
     if (direct is String && direct.isNotEmpty) return direct;
 
-    // Nested commandExecutorCommand form (ytmusicapi continuations.py 2025+)
     final commands = _asList(_nav(entry, [
       'continuationItemRenderer',
       'continuationEndpoint',
@@ -241,8 +321,6 @@ class YtmLibraryClient {
     var isLegacy = false;
 
     Map<String, Object?>? shelf;
-    // Initial browse response: YouTube Music puts uploaded songs in tabs[1] (non-premium)
-    // or tabs[2] (premium w/ downloads) — NOT tabs[0]! Scan selected tab first, then all tabs.
     final tabs = _asList(_nav(root, [
       'contents',
       'singleColumnBrowseResultsRenderer',
@@ -264,7 +342,6 @@ class YtmLibraryClient {
       if (shelf != null) break;
     }
 
-    // Modern 2025+ `onResponseReceivedActions` continuation format
     if (shelf == null) {
       final actions = _asList(root['onResponseReceivedActions']);
       for (final action in actions) {
@@ -284,7 +361,6 @@ class YtmLibraryClient {
       }
     }
 
-    // Legacy continuation response
     shelf ??= _nav(root, ['continuationContents', 'musicShelfContinuation'])
         as Map<String, Object?>?;
     if (shelf == null) {
@@ -394,14 +470,11 @@ class YtmLibraryClient {
       }
     }
 
-    // Skip "Shuffle all" / non-track rows that have neither an entityId nor a videoId.
     if (entityId.isEmpty && videoId.isEmpty) return null;
 
     final flexCols = _asList(data['flexColumns']);
     final title = _colText(flexCols, 0);
     final secondary = splitSecondaryColumn(_colText(flexCols, 1), _colText(flexCols, 2));
-    final artist = secondary.artist;
-    final album = secondary.album;
 
     final fixedCols = _asList(data['fixedColumns']);
     final duration = _nav(
@@ -423,8 +496,8 @@ class YtmLibraryClient {
       entityId: entityId,
       videoId: videoId,
       title: title.isNotEmpty ? title : 'Untitled',
-      artist: artist,
-      album: album,
+      artist: secondary.artist,
+      album: secondary.album,
       duration: duration is String ? duration : '',
       thumbnailUrl: thumbUrl,
     );

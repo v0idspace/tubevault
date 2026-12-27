@@ -240,6 +240,15 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
+        listOf(pendingLoginResult, pendingFolderResult, pendingMediaPermResult).forEach { pending ->
+            try {
+                pending?.error("DESTROYED", "Activity destroyed before completing.", null)
+            } catch (_: Exception) {}
+        }
+        pendingLoginResult = null
+        pendingFolderResult = null
+        pendingMediaPermResult = null
         executor.shutdown()
         super.onDestroy()
     }

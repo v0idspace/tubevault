@@ -58,3 +58,6 @@ secrets.json
 *.jks
 *.keystore
 key.properties
+
+# Graphify local AST cache (generated graph outputs are committed)
+graphify-out/cache/

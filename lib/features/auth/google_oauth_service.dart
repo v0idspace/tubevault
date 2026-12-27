@@ -61,10 +61,9 @@ class GoogleOAuthService {
       body['client_secret'] = clientSecret;
     }
 
-    final resp = await _client.post(
-      Uri.parse('https://oauth2.googleapis.com/token'),
-      body: body,
-    );
+    final resp = await _client
+        .post(Uri.parse('https://oauth2.googleapis.com/token'), body: body)
+        .timeout(const Duration(seconds: 30));
     if (resp.statusCode != 200) {
       throw StateError(
         'Could not refresh Google token (${resp.statusCode}). Please sign in again.',
@@ -250,10 +249,9 @@ class GoogleOAuthService {
       body['client_secret'] = clientSecret;
     }
 
-    final resp = await _client.post(
-      Uri.parse('https://oauth2.googleapis.com/token'),
-      body: body,
-    );
+    final resp = await _client
+        .post(Uri.parse('https://oauth2.googleapis.com/token'), body: body)
+        .timeout(const Duration(seconds: 30));
     if (resp.statusCode != 200) {
       throw StateError(
         'Token exchange failed (${resp.statusCode}): ${resp.body}',
@@ -279,10 +277,12 @@ class GoogleOAuthService {
 
   Future<String> _fetchUserEmail(String accessToken) async {
     try {
-      final resp = await _client.get(
-        Uri.parse('https://www.googleapis.com/oauth2/v3/userinfo'),
-        headers: {'Authorization': 'Bearer $accessToken'},
-      );
+      final resp = await _client
+          .get(
+            Uri.parse('https://www.googleapis.com/oauth2/v3/userinfo'),
+            headers: {'Authorization': 'Bearer $accessToken'},
+          )
+          .timeout(const Duration(seconds: 15));
       if (resp.statusCode == 200) {
         final json = jsonDecode(resp.body) as Map<String, Object?>;
         return (json['email'] as String?) ?? '';
@@ -292,12 +292,14 @@ class GoogleOAuthService {
   }
 
   void _writeHtmlResponse(HttpResponse response, int status, String title, String message) {
+    final safeTitle = const HtmlEscape().convert(title);
+    final safeMessage = const HtmlEscape().convert(message);
     response.statusCode = status;
     response.headers.contentType = ContentType.html;
     response.write('''
 <!doctype html>
 <html>
-<head><meta charset="utf-8"><title>$title</title>
+<head><meta charset="utf-8"><title>$safeTitle</title>
 <style>
   body { font-family: system-ui, -apple-system, sans-serif; background:#0F1117; color:#F2F4F8;
          display:flex; align-items:center; justify-content:center; height:100vh; margin:0; }
@@ -306,7 +308,7 @@ class GoogleOAuthService {
   h1 { margin:0 0 12px; font-size:22px; }
   p { margin:0; color:#A8B2C5; line-height:1.5; }
 </style></head>
-<body><div class="card"><h1>$title</h1><p>$message</p></div></body>
+<body><div class="card"><h1>$safeTitle</h1><p>$safeMessage</p></div></body>
 </html>
 ''');
     response.close();

@@ -7,9 +7,19 @@ import '../models/models.dart';
 /// Offline SQLite cache for playlists, video snapshots, and uploaded file dedup hashes.
 class LocalDb {
   Database? _db;
+  Future<Database>? _opening;
 
   Future<Database> get database async {
     if (_db != null) return _db!;
+    try {
+      return await (_opening ??= _open());
+    } catch (_) {
+      _opening = null;
+      rethrow;
+    }
+  }
+
+  Future<Database> _open() async {
     if (Platform.isWindows || Platform.isLinux) {
       sqfliteFfiInit();
       databaseFactory = databaseFactoryFfi;
@@ -17,7 +27,7 @@ class LocalDb {
     final dir = await getApplicationSupportDirectory();
     await dir.create(recursive: true);
     final dbPath = p.join(dir.path, 'tubevault.db');
-    _db = await openDatabase(
+    final db = await openDatabase(
       dbPath,
       version: 1,
       onCreate: (db, version) async {
@@ -83,7 +93,8 @@ class LocalDb {
         ''');
       },
     );
-    return _db!;
+    _db = db;
+    return db;
   }
 
   Future<void> upsertPlaylist(PlaylistSnapshot playlist) async {

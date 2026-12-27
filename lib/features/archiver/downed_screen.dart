@@ -52,7 +52,11 @@ class DownedScreen extends ConsumerWidget {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Icon(Icons.verified_outlined, size: 56, color: TubeVaultTheme.okGreen),
+                          Icon(
+                            Icons.verified_outlined,
+                            size: 56,
+                            color: TubeVaultTheme.statusOkColor(context),
+                          ),
                           const SizedBox(height: 16),
                           Text('All archived videos look healthy', style: text.titleMedium),
                           const SizedBox(height: 8),

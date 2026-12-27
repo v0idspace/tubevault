@@ -31,7 +31,9 @@ class ThumbnailProcessor {
     for (final url in urls) {
       if (url.isEmpty || !tried.add(url)) continue;
       try {
-        final resp = await _client.get(Uri.parse(url));
+        final resp = await _client
+            .get(Uri.parse(url))
+            .timeout(const Duration(seconds: 15));
         if (resp.statusCode != 200 || resp.bodyBytes.length < 1500) {
           continue; // Skip 404 or tiny placeholder
         }

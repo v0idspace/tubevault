@@ -173,10 +173,12 @@ class SyncController extends Notifier<SyncProgress> {
       isRunning: true,
     );
     try {
-      final token = await ref.read(googleOAuthProvider).getValidAccessToken();
+      final oauth = ref.read(googleOAuthProvider);
+      final token = await oauth.getValidAccessToken();
       final projectId = await ref.read(secureStoreProvider).readFirebaseProjectId();
       final summary = await ref.read(syncEngineProvider).syncPlaylist(
             accessToken: token,
+            tokenProvider: oauth.getValidAccessToken,
             playlist: playlist,
             firebaseProjectId: projectId.isEmpty ? null : projectId,
             onProgress: (p) => state = p,
@@ -204,11 +206,13 @@ class SyncController extends Notifier<SyncProgress> {
 
     final summaries = <SyncSummary>[];
     try {
-      final token = await ref.read(googleOAuthProvider).getValidAccessToken();
+      final oauth = ref.read(googleOAuthProvider);
+      final token = await oauth.getValidAccessToken();
       final projectId = await ref.read(secureStoreProvider).readFirebaseProjectId();
       for (final pl in playlists) {
         final s = await ref.read(syncEngineProvider).syncPlaylist(
               accessToken: token,
+              tokenProvider: oauth.getValidAccessToken,
               playlist: pl,
               firebaseProjectId: projectId.isEmpty ? null : projectId,
               onProgress: (p) => state = p,
@@ -235,11 +239,14 @@ final syncControllerProvider = NotifierProvider<SyncController, SyncProgress>(
   SyncController.new,
 );
 
-// Thumbnail loader (disk cache -> Firestore REST bytesValue fallback -> cache)
-final thumbnailLoaderProvider = FutureProvider.family<Uint8List?, VideoSnapshot>((ref, video) async {
-  if (!video.hasThumbnail) return null;
+// Thumbnail loader keyed by value-equality record (avoids redundant disk/network reads on rebuild)
+typedef ThumbnailCacheKey = ({String playlistId, String videoId, String sha256});
+
+final thumbnailLoaderProvider =
+    FutureProvider.family<Uint8List?, ThumbnailCacheKey>((ref, key) async {
+  if (key.sha256.isEmpty) return null;
   final cache = ref.read(thumbCacheProvider);
-  final cached = await cache.read(video.videoId, video.thumbnailSha256);
+  final cached = await cache.read(key.videoId, key.sha256);
   if (cached != null) return cached;
 
   final projectId = await ref.read(secureStoreProvider).readFirebaseProjectId();
@@ -249,11 +256,11 @@ final thumbnailLoaderProvider = FutureProvider.family<Uint8List?, VideoSnapshot>
     final bytes = await ref.read(firestoreClientProvider).fetchThumbnailBytes(
           projectId: projectId,
           accessToken: token,
-          playlistId: video.playlistId,
-          videoId: video.videoId,
+          playlistId: key.playlistId,
+          videoId: key.videoId,
         );
     if (bytes != null) {
-      await cache.write(video.videoId, video.thumbnailSha256, bytes);
+      await cache.write(key.videoId, key.sha256, bytes);
     }
     return bytes;
   } catch (_) {
@@ -461,6 +468,7 @@ class UploadQueueController extends Notifier<UploadQueueState> {
   }
 
   void retryFailed() {
+    if (state.isRunning) return;
     final updated = state.items.map((item) {
       if (item.status == UploadStatus.failed || item.status == UploadStatus.pausedAuth) {
         return item.copyWith(status: UploadStatus.queued, selected: true, progress: 0.0, errorMessage: '');
@@ -670,6 +678,7 @@ class UploadQueueController extends Notifier<UploadQueueState> {
   }
 
   void clearCompleted() {
+    if (state.isRunning) return;
     final remaining = state.items
         .where((i) =>
             i.status == UploadStatus.queued ||

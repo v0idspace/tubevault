@@ -68,40 +68,47 @@ class AudioConverterService {
     await jobDir.create(recursive: true);
     final outPath = p.join(jobDir.path, '$safeStem.m4a');
 
-    if (Platform.isAndroid) {
-      final result = await _channel.invokeMethod<String>('convertToM4a', {
-        'inputPath': inputFile.path,
-        'outputPath': outPath,
-        'bitrateBps': bitrateKbps * 1000,
-      });
-      if (result == null || result.isEmpty) {
-        throw StateError('Android audio converter returned empty output path.');
+    try {
+      if (Platform.isAndroid) {
+        final result = await _channel.invokeMethod<String>('convertToM4a', {
+          'inputPath': inputFile.path,
+          'outputPath': outPath,
+          'bitrateBps': bitrateKbps * 1000,
+        });
+        if (result == null || result.isEmpty) {
+          throw StateError('Android audio converter returned empty output path.');
+        }
+        return File(result);
       }
-      return File(result);
-    }
 
-    // Windows / Linux via ffmpeg
-    final proc = await Process.run('ffmpeg', [
-      '-y',
-      '-i',
-      inputFile.path,
-      '-vn',
-      '-c:a',
-      'aac',
-      '-b:a',
-      '${bitrateKbps}k',
-      '-movflags',
-      '+faststart',
-      outPath,
-    ]);
-    if (proc.exitCode != 0) {
-      final err = proc.stderr.toString().trim();
-      throw StateError(
-        err.isNotEmpty
-            ? 'FFmpeg conversion failed: $err'
-            : 'FFmpeg not found. Install FFmpeg to auto-convert on desktop.',
-      );
+      // Windows / Linux via ffmpeg
+      final proc = await Process.run('ffmpeg', [
+        '-y',
+        '-i',
+        inputFile.path,
+        '-vn',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '${bitrateKbps}k',
+        '-movflags',
+        '+faststart',
+        outPath,
+      ]);
+      if (proc.exitCode != 0) {
+        final err = proc.stderr.toString().trim();
+        throw StateError(
+          err.isNotEmpty
+              ? 'FFmpeg conversion failed: $err'
+              : 'FFmpeg not found. Install FFmpeg to auto-convert on desktop.',
+        );
+      }
+      return File(outPath);
+    } catch (_) {
+      try {
+        if (await jobDir.exists()) await jobDir.delete(recursive: true);
+      } catch (_) {}
+      rethrow;
     }
-    return File(outPath);
   }
 }

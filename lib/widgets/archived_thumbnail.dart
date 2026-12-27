@@ -20,7 +20,13 @@ class ArchivedThumbnail extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final scheme = Theme.of(context).colorScheme;
-    final asyncBytes = ref.watch(thumbnailLoaderProvider(video));
+    final asyncBytes = ref.watch(
+      thumbnailLoaderProvider((
+        playlistId: video.playlistId,
+        videoId: video.videoId,
+        sha256: video.thumbnailSha256,
+      )),
+    );
 
     return ClipRRect(
       borderRadius: BorderRadius.circular(borderRadius),

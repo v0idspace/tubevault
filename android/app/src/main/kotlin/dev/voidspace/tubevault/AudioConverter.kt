@@ -65,7 +65,14 @@ object AudioConverter {
             }
 
             encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
-            encoder.configure(encFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            try {
+                encoder.configure(encFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            } catch (e: Exception) {
+                throw IllegalArgumentException(
+                    "Device AAC encoder rejected $sampleRate Hz / $channelCount ch audio (${e.message}).",
+                    e,
+                )
+            }
             encoder.start()
 
             if (!isRawPcm) {
@@ -91,6 +98,7 @@ object AudioConverter {
             var encoderInputDone = false
             var encoderDone = false
             var totalBytesRead = 0L
+            var lastPtsUs = 0L
             val bytesPerSample = when (pcmEncoding) {
                 AudioFormat.ENCODING_PCM_8BIT -> 1
                 AudioFormat.ENCODING_PCM_24BIT_PACKED -> 3
@@ -118,6 +126,9 @@ object AudioConverter {
                                 encBufferInfo.size = 0
                             }
                             if (encBufferInfo.size > 0 && muxerStarted && outBuf != null) {
+                                val safePts = maxOf(lastPtsUs, encBufferInfo.presentationTimeUs)
+                                encBufferInfo.presentationTimeUs = safePts
+                                lastPtsUs = safePts
                                 outBuf.position(encBufferInfo.offset)
                                 outBuf.limit(encBufferInfo.offset + encBufferInfo.size)
                                 muxer.writeSampleData(muxerTrackIndex, outBuf, encBufferInfo)
@@ -191,7 +202,7 @@ object AudioConverter {
                                 extractorDone = true
                             } else {
                                 decoder.queueInputBuffer(
-                                    decInIdx, 0, sampleSize, extractor.sampleTime, 0,
+                                    decInIdx, 0, sampleSize, extractor.sampleTime.coerceAtLeast(0L), 0,
                                 )
                                 extractor.advance()
                             }
@@ -221,6 +232,14 @@ object AudioConverter {
                 drainEncoder()
             }
 
+            if (!muxerStarted) {
+                throw IllegalStateException("Audio conversion produced no encoded frames for $inputPath")
+            }
+            muxer.stop()
+            muxerStarted = false
+            if (!outputFile.exists() || outputFile.length() == 0L) {
+                throw IllegalStateException("Audio conversion produced an empty output file for $inputPath")
+            }
             return outputPath
         } finally {
             try { extractor.release() } catch (_: Exception) {}

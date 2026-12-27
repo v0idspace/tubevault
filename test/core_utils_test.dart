@@ -91,6 +91,7 @@ curl 'https://music.youtube.com/youtubei/v1/browse?alt=json' \\
     test('parses ISO 8601 YouTube durations', () {
       expect(Formatters.parseIsoDuration('PT3M45S'), 225);
       expect(Formatters.parseIsoDuration('PT1H2M3S'), 3723);
+      expect(Formatters.parseIsoDuration('P1DT2H3M4S'), 93784);
       expect(Formatters.durationFromSeconds(225), '3:45');
       expect(Formatters.durationFromSeconds(3723), '1:02:03');
     });

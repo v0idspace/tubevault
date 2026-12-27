@@ -35,6 +35,8 @@ class YtmUploadClient {
 
   static const Set<String> supportedExtensions = {'mp3', 'm4a', 'wma', 'flac', 'ogg'};
   static const int maxFileSizeBytes = 314572800; // 300 MB
+  static const Duration startTimeout = Duration(seconds: 30);
+  static const Duration uploadTimeout = Duration(minutes: 5);
 
   static bool isSupportedFile(String filePath) {
     final ext = p.extension(filePath).toLowerCase().replaceFirst('.', '');
@@ -83,28 +85,32 @@ class YtmUploadClient {
           ..['x-goog-upload-header-content-length'] = fileSize.toString()
           ..['x-goog-upload-protocol'] = 'resumable';
 
-        final startResp = await _client.post(
-          startUri,
-          headers: startHeaders,
-          body: utf8.encode('filename=$fileName'),
-        );
+        // Strip CR/LF control characters that would break the HTTP form body.
+        final cleanFileName = fileName.replaceAll(RegExp(r'[\r\n\x00-\x1f]'), '_');
+        final startResp = await _client
+            .post(
+              startUri,
+              headers: startHeaders,
+              body: utf8.encode('filename=$cleanFileName'),
+            )
+            .timeout(startTimeout);
 
         if (startResp.statusCode == 401 || startResp.statusCode == 403) {
           return UploadResult(
             status: UploadStatus.pausedAuth,
             statusCode: startResp.statusCode,
-            message: 'Browser session expired (${startResp.statusCode}). Paste fresh headers.',
+            message: 'Browser session expired (${startResp.statusCode}). Re-login in Accounts.',
           );
         }
         if (startResp.statusCode == 409) {
           return const UploadResult(
             status: UploadStatus.skippedDuplicate,
             statusCode: 409,
-            message: 'Already uploaded to YouTube Music.',
+            message: 'Already uploaded to YouTube Music (HTTP 409).',
           );
         }
         if (_isRetryable(startResp.statusCode) && attempt < maxRetries) {
-          await Future<void>.delayed(baseRetryDelay * attempt);
+          await Future<void>.delayed(_retryDelay(startResp.headers, attempt));
           continue;
         }
         if (startResp.statusCode >= 300) {
@@ -139,8 +145,8 @@ class YtmUploadClient {
         }
         await uploadReq.sink.close();
 
-        final streamedResp = await responseFuture;
-        final bodyText = await streamedResp.stream.bytesToString();
+        final streamedResp = await responseFuture.timeout(uploadTimeout);
+        final bodyText = await streamedResp.stream.bytesToString().timeout(startTimeout);
 
         if (streamedResp.statusCode == 200) {
           onProgress?.call(1.0);
@@ -154,7 +160,7 @@ class YtmUploadClient {
           return const UploadResult(
             status: UploadStatus.skippedDuplicate,
             statusCode: 409,
-            message: 'Already uploaded to YouTube Music.',
+            message: 'Already uploaded to YouTube Music (HTTP 409).',
           );
         }
         if (streamedResp.statusCode == 401 || streamedResp.statusCode == 403) {
@@ -165,7 +171,7 @@ class YtmUploadClient {
           );
         }
         if (_isRetryable(streamedResp.statusCode) && attempt < maxRetries) {
-          await Future<void>.delayed(baseRetryDelay * attempt);
+          await Future<void>.delayed(_retryDelay(streamedResp.headers, attempt));
           continue;
         }
         return UploadResult(
@@ -202,7 +208,19 @@ class YtmUploadClient {
     return headers;
   }
 
-  static bool _isRetryable(int code) => code == 408 || code == 502 || code == 503 || code == 504;
+  static bool _isRetryable(int code) =>
+      code == 408 || code == 429 || code == 502 || code == 503 || code == 504;
+
+  Duration _retryDelay(Map<String, String> headers, int attempt) {
+    final retryAfter = _headerIgnoreCase(headers, 'retry-after');
+    if (retryAfter != null) {
+      final seconds = int.tryParse(retryAfter.trim());
+      if (seconds != null && seconds > 0) {
+        return Duration(seconds: seconds.clamp(1, 60));
+      }
+    }
+    return baseRetryDelay * attempt;
+  }
 
   static String? _headerIgnoreCase(Map<String, String> headers, String target) {
     final lower = target.toLowerCase();

@@ -46,24 +46,9 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
   }
 
   Future<void> _addPlaylistByUrl() async {
-    final controller = TextEditingController();
     final raw = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Add YouTube Playlist'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          decoration: const InputDecoration(
-            labelText: 'Playlist URL or ID',
-            hintText: 'https://youtube.com/playlist?list=PL... or LL',
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, controller.text), child: const Text('Add')),
-        ],
-      ),
+      builder: (_) => const _AddPlaylistDialog(),
     );
     if (raw == null || raw.trim().isEmpty) return;
     final id = YouTubeApiClient.parsePlaylistId(raw);
@@ -138,7 +123,10 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
               child: Card(
                 child: ListTile(
-                  leading: const Icon(Icons.account_circle_outlined, color: TubeVaultTheme.warnAmber),
+                  leading: Icon(
+                    Icons.account_circle_outlined,
+                    color: TubeVaultTheme.statusWarnColor(context),
+                  ),
                   title: const Text('Connect Google & Firebase to sync playlists'),
                   subtitle: const Text('Works with your own free Spark Firestore database.'),
                   trailing: FilledButton.tonal(
@@ -318,6 +306,42 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _AddPlaylistDialog extends StatefulWidget {
+  const _AddPlaylistDialog();
+
+  @override
+  State<_AddPlaylistDialog> createState() => _AddPlaylistDialogState();
+}
+
+class _AddPlaylistDialogState extends State<_AddPlaylistDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Add YouTube Playlist'),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        decoration: const InputDecoration(
+          labelText: 'Playlist URL or ID',
+          hintText: 'https://youtube.com/playlist?list=PL... or LL',
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(onPressed: () => Navigator.pop(context, _controller.text), child: const Text('Add')),
+      ],
     );
   }
 }

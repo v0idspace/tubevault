@@ -168,13 +168,31 @@ class YtmLoginActivity : Activity() {
                     mainHandler.postDelayed({ attemptCapture(forceNotify = false) }, 600)
                 }
             }
+
+            override fun onRenderProcessGone(
+                view: WebView?,
+                detail: android.webkit.RenderProcessGoneDetail?,
+            ): Boolean {
+                if (!finished) {
+                    finished = true
+                    setResult(RESULT_CANCELED)
+                }
+                webView?.apply {
+                    stopLoading()
+                    removeAllViews()
+                    destroy()
+                }
+                webView = null
+                if (!isFinishing && !isDestroyed) finish()
+                return true
+            }
         }
 
         wv.loadUrl(LOGIN_URL)
     }
 
     private fun attemptCapture(forceNotify: Boolean) {
-        if (finished) return
+        if (finished || isFinishing || isDestroyed) return
         val wv = webView ?: return
         val cookie = CookieManager.getInstance().getCookie(YTM_ORIGIN).orEmpty()
         val hasSapisid = cookie.contains("__Secure-3PAPISID=") || cookie.contains("SAPISID=")
@@ -239,6 +257,8 @@ class YtmLoginActivity : Activity() {
     }
 
     override fun onDestroy() {
+        finished = true
+        mainHandler.removeCallbacksAndMessages(null)
         webView?.apply {
             stopLoading()
             removeAllViews()

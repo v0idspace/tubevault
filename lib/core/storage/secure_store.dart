@@ -37,20 +37,26 @@ class SecureStore {
 
   Future<void> clearOAuthCredentials() => _storage.delete(key: _kOAuthCreds);
 
-  Future<String> readOAuthClientId() async =>
-      (await _storage.read(key: _kOAuthClientId)) ?? _envClientId;
+  Future<String> readOAuthClientId() async {
+    final stored = await _storage.read(key: _kOAuthClientId);
+    return (stored != null && stored.isNotEmpty) ? stored : _envClientId;
+  }
 
   Future<void> writeOAuthClientId(String value) =>
       _storage.write(key: _kOAuthClientId, value: value.trim());
 
-  Future<String> readOAuthClientSecret() async =>
-      (await _storage.read(key: _kOAuthClientSecret)) ?? _envClientSecret;
+  Future<String> readOAuthClientSecret() async {
+    final stored = await _storage.read(key: _kOAuthClientSecret);
+    return (stored != null && stored.isNotEmpty) ? stored : _envClientSecret;
+  }
 
   Future<void> writeOAuthClientSecret(String value) =>
       _storage.write(key: _kOAuthClientSecret, value: value.trim());
 
-  Future<String> readFirebaseProjectId() async =>
-      (await _storage.read(key: _kFirebaseProjectId)) ?? _envFirebaseProject;
+  Future<String> readFirebaseProjectId() async {
+    final stored = await _storage.read(key: _kFirebaseProjectId);
+    return (stored != null && stored.isNotEmpty) ? stored : _envFirebaseProject;
+  }
 
   Future<void> writeFirebaseProjectId(String value) =>
       _storage.write(key: _kFirebaseProjectId, value: value.trim());

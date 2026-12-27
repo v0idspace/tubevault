@@ -314,7 +314,10 @@ class _UploaderScreenState extends ConsumerState<UploaderScreen> {
                     onPressed: queue.selectedCount == 0
                         ? null
                         : () {
-                            setState(() => _followActive = true);
+                            setState(() {
+                              _followActive = true;
+                              _lastFollowedIndex = -1;
+                            });
                             ref.read(uploadQueueProvider.notifier).startQueue();
                           },
                     icon: const Icon(Icons.cloud_upload_rounded, size: 18),
@@ -496,7 +499,9 @@ class _UploaderScreenState extends ConsumerState<UploaderScreen> {
                                       children: [
                                         Checkbox(
                                           value: item.selected,
-                                          onChanged: (item.status == UploadStatus.unsupported || isActive)
+                                          onChanged: (item.status == UploadStatus.unsupported ||
+                                                  item.status == UploadStatus.uploading ||
+                                                  item.status == UploadStatus.converting)
                                               ? null
                                               : (_) => ref
                                                   .read(uploadQueueProvider.notifier)

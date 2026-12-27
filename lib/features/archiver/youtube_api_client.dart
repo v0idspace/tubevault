@@ -41,7 +41,9 @@ class RawVideoDetails {
     this.categoryId = '',
     this.license = '',
     this.privacyStatus = 'public',
+    this.uploadStatus = '',
     this.regionBlocked = const [],
+    this.regionAllowed = const [],
     this.thumbnailUrls = const [],
   });
 
@@ -58,7 +60,9 @@ class RawVideoDetails {
   final String categoryId;
   final String license;
   final String privacyStatus;
+  final String uploadStatus;
   final List<String> regionBlocked;
+  final List<String> regionAllowed;
   final List<String> thumbnailUrls;
 }
 
@@ -68,6 +72,7 @@ class YouTubeApiClient {
 
   final http.Client _client;
   static const _base = 'https://www.googleapis.com/youtube/v3';
+  static const _requestTimeout = Duration(seconds: 30);
 
   Future<List<PlaylistSnapshot>> fetchMyPlaylists(String accessToken) async {
     final out = <PlaylistSnapshot>[];
@@ -81,7 +86,9 @@ class YouTubeApiClient {
         'pageToken': ?pageToken,
       };
       final uri = Uri.parse('$_base/playlists').replace(queryParameters: qp);
-      final resp = await _client.get(uri, headers: {'Authorization': 'Bearer $accessToken'});
+      final resp = await _client
+          .get(uri, headers: {'Authorization': 'Bearer $accessToken'})
+          .timeout(_requestTimeout);
       if (resp.statusCode >= 300) {
         throw StateError('YouTube playlists.list failed (${resp.statusCode}): ${resp.body}');
       }
@@ -112,7 +119,9 @@ class YouTubeApiClient {
       'part': 'snippet,contentDetails',
       'id': playlistId,
     });
-    final resp = await _client.get(uri, headers: {'Authorization': 'Bearer $accessToken'});
+    final resp = await _client
+        .get(uri, headers: {'Authorization': 'Bearer $accessToken'})
+        .timeout(_requestTimeout);
     if (resp.statusCode >= 300) {
       throw StateError('YouTube playlists.list failed (${resp.statusCode}): ${resp.body}');
     }
@@ -148,7 +157,9 @@ class YouTubeApiClient {
         'pageToken': ?pageToken,
       };
       final uri = Uri.parse('$_base/playlistItems').replace(queryParameters: qp);
-      final resp = await _client.get(uri, headers: {'Authorization': 'Bearer $accessToken'});
+      final resp = await _client
+          .get(uri, headers: {'Authorization': 'Bearer $accessToken'})
+          .timeout(_requestTimeout);
       if (resp.statusCode >= 300) {
         throw StateError('YouTube playlistItems.list failed (${resp.statusCode}): ${resp.body}');
       }
@@ -198,7 +209,9 @@ class YouTubeApiClient {
         'id': chunk.join(','),
         'maxResults': '50',
       });
-      final resp = await _client.get(uri, headers: {'Authorization': 'Bearer $accessToken'});
+      final resp = await _client
+          .get(uri, headers: {'Authorization': 'Bearer $accessToken'})
+          .timeout(_requestTimeout);
       if (resp.statusCode >= 300) {
         throw StateError('YouTube videos.list failed (${resp.statusCode}): ${resp.body}');
       }
@@ -215,6 +228,10 @@ class YouTubeApiClient {
         final restriction =
             (contentDetails['regionRestriction'] as Map<String, Object?>?) ?? const {};
         final blocked = (restriction['blocked'] as List<Object?>?)
+                ?.map((e) => e.toString())
+                .toList() ??
+            const [];
+        final allowed = (restriction['allowed'] as List<Object?>?)
                 ?.map((e) => e.toString())
                 .toList() ??
             const [];
@@ -237,7 +254,9 @@ class YouTubeApiClient {
           categoryId: (snippet['categoryId'] as String?) ?? '',
           license: (status['license'] as String?) ?? '',
           privacyStatus: (status['privacyStatus'] as String?) ?? 'public',
+          uploadStatus: (status['uploadStatus'] as String?) ?? '',
           regionBlocked: blocked,
+          regionAllowed: allowed,
           thumbnailUrls: _extractThumbUrls(snippet['thumbnails']),
         );
       }

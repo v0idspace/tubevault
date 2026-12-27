@@ -426,4 +426,124 @@ void main() {
     );
     expect(YtmLibraryClient.matchesCloudIndex(item, index), isTrue);
   });
+
+  test('YtmUploadClient retries HTTP 429 honoring Retry-After', () async {
+    final track = File(p.join(tempDir.path, 'rate_limited.mp3'));
+    await track.writeAsBytes([1, 2, 3, 4]);
+
+    var startCalls = 0;
+    final sw = Stopwatch()..start();
+    final client = YtmUploadClient(
+      baseRetryDelay: const Duration(milliseconds: 10),
+      maxRetries: 3,
+      client: MockClient((req) async {
+        if (req.url.path.contains('/upload/usermusic/http')) {
+          startCalls++;
+          if (startCalls == 1) {
+            return http.Response('Too Many Requests', 429, headers: {'retry-after': '1'});
+          }
+          expect(utf8.decode(req.bodyBytes), 'filename=rate_limited.mp3');
+          return http.Response(
+            '',
+            200,
+            headers: {'x-goog-upload-url': 'https://upload.youtube.com/session/rl'},
+          );
+        }
+        return http.Response('OK', 200);
+      }),
+    );
+
+    final res = await client.uploadSong(file: track, auth: testAuth);
+    sw.stop();
+    expect(res.status, UploadStatus.succeeded);
+    expect(startCalls, 2);
+    expect(sw.elapsedMilliseconds, greaterThanOrEqualTo(900));
+  });
+
+  test('YtmLibraryClient auto-heals rotated INNERTUBE_API_KEY and rejects HTTP 200 HTML', () async {
+    var browseCalls = 0;
+    var fetchedHtml = false;
+    final lib = YtmLibraryClient(
+      client: MockClient((req) async {
+        if (req.method == 'GET' && req.url.host == 'music.youtube.com') {
+          fetchedHtml = true;
+          return http.Response(
+            'ytcfg.set({"INNERTUBE_API_KEY":"NEW_ROTATED_KEY","INNERTUBE_CLIENT_VERSION":"1.20261227.99.00","VISITOR_DATA":"VIS123"});',
+            200,
+          );
+        }
+        browseCalls++;
+        if (browseCalls == 1) {
+          return http.Response(
+            jsonEncode({
+              'error': {'code': 400, 'message': 'API key not valid. Please pass a valid API key.'}
+            }),
+            400,
+          );
+        }
+        expect(req.url.queryParameters['key'], 'NEW_ROTATED_KEY');
+        expect(req.headers['x-goog-visitor-id'], 'VIS123');
+        final body = jsonDecode(req.body) as Map<String, Object?>;
+        final clientCtx = ((body['context'] as Map)['client'] as Map);
+        expect(clientCtx['clientVersion'], '1.20261227.99.00');
+        return http.Response(
+          jsonEncode({
+            'contents': {
+              'singleColumnBrowseResultsRenderer': {
+                'tabs': [
+                  {
+                    'tabRenderer': {
+                      'selected': true,
+                      'content': {
+                        'sectionListRenderer': {
+                          'contents': [
+                            {
+                              'musicShelfRenderer': {
+                                'contents': [
+                                  {
+                                    'musicResponsiveListItemRenderer': {
+                                      'playlistItemData': {'videoId': 'healed1'},
+                                      'flexColumns': [
+                                        {
+                                          'musicResponsiveListItemFlexColumnRenderer': {
+                                            'text': {
+                                              'runs': [
+                                                {'text': 'Healed Track'}
+                                              ]
+                                            }
+                                          }
+                                        }
+                                      ],
+                                    }
+                                  }
+                                ]
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }),
+          200,
+        );
+      }),
+    );
+
+    final tracks = await lib.fetchUploadedSongs(testAuth, limit: null);
+    expect(fetchedHtml, isTrue);
+    expect(browseCalls, 2);
+    expect(tracks.single.title, 'Healed Track');
+
+    final htmlRedirectLib = YtmLibraryClient(
+      client: MockClient((_) async => http.Response('<html><body>Sign in</body></html>', 200)),
+    );
+    expect(
+      () => htmlRedirectLib.fetchUploadedSongs(testAuth, limit: null),
+      throwsA(isA<StateError>()),
+    );
+  });
 }

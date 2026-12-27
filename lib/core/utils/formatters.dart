@@ -23,12 +23,14 @@ class Formatters {
 
   static int parseIsoDuration(String iso) {
     if (iso.isEmpty) return 0;
-    final match = RegExp(r'^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$').firstMatch(iso);
+    final match =
+        RegExp(r'^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$').firstMatch(iso);
     if (match == null) return 0;
-    final h = int.tryParse(match.group(1) ?? '') ?? 0;
-    final m = int.tryParse(match.group(2) ?? '') ?? 0;
-    final s = int.tryParse(match.group(3) ?? '') ?? 0;
-    return h * 3600 + m * 60 + s;
+    final d = int.tryParse(match.group(1) ?? '') ?? 0;
+    final h = int.tryParse(match.group(2) ?? '') ?? 0;
+    final m = int.tryParse(match.group(3) ?? '') ?? 0;
+    final s = int.tryParse(match.group(4) ?? '') ?? 0;
+    return d * 86400 + h * 3600 + m * 60 + s;
   }
 
   static String fileSize(int bytes) {

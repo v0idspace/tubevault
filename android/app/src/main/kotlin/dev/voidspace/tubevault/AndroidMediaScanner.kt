@@ -33,7 +33,11 @@ object AndroidMediaScanner {
      */
     fun scanDocumentTree(context: Context, treeUri: Uri): List<Map<String, Any>> {
         val results = mutableListOf<Map<String, Any>>()
-        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val rootDocId = try {
+            DocumentsContract.getTreeDocumentId(treeUri)
+        } catch (_: Exception) {
+            return results
+        }
         val stack = ArrayDeque<Pair<String, String>>() // (docId, relativeFolder)
         stack.addLast(rootDocId to "")
 
@@ -60,7 +64,7 @@ object AndroidMediaScanner {
                     val docId = if (idIdx >= 0) cursor.getString(idIdx) ?: continue else continue
                     val name = if (nameIdx >= 0) cursor.getString(nameIdx) ?: "" else ""
                     val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) ?: "" else ""
-                    val size = if (sizeIdx >= 0) cursor.getLong(sizeIdx) else 0L
+                    val size = if (sizeIdx >= 0) cursor.getLong(sizeIdx).coerceAtLeast(0L) else 0L
 
                     if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
                         val nextFolder = if (relFolder.isEmpty()) name else "$relFolder/$name"
@@ -143,7 +147,7 @@ object AndroidMediaScanner {
                 val artist = if (artistRaw == "<unknown>") "" else artistRaw
                 val albumRaw = if (albumIdx >= 0) cursor.getString(albumIdx) ?: "" else ""
                 val album = if (albumRaw == "<unknown>") "" else albumRaw
-                val size = if (sizeIdx >= 0) cursor.getLong(sizeIdx) else 0L
+                val size = if (sizeIdx >= 0) cursor.getLong(sizeIdx).coerceAtLeast(0L) else 0L
                 val rel = if (relIdx >= 0) cursor.getString(relIdx) ?: "" else ""
                 val uri = ContentUris.withAppendedId(collection, id)
 
@@ -169,7 +173,8 @@ object AndroidMediaScanner {
     /** Copies a `content://` URI to a temporary cache file preserving the exact clean filename. */
     fun copyUriToTempFile(context: Context, uriString: String, fileName: String): String {
         val uri = Uri.parse(uriString)
-        val safeName = fileName.replace(Regex("[<>:\"/\\\\|?*]"), "_").ifBlank { "audio_tmp" }
+        val rawSafe = fileName.replace(Regex("[<>:\"/\\\\|?*]"), "_")
+        val safeName = if (rawSafe.isBlank() || rawSafe == "." || rawSafe == "..") "audio_tmp" else rawSafe
         // Use a unique subfolder instead of prefixing the filename so YouTube Music
         // never shows a timestamp prefix when an untagged song falls back to filename.
         val tmpDir = File(context.cacheDir, "saf_stage/${System.nanoTime()}")

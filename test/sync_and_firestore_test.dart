@@ -110,6 +110,68 @@ void main() {
     expect(result.videos.single.status, VideoStatus.regionBlocked);
   });
 
+  test('SyncEngine detects regionRestriction.allowed and uploadStatus deleted/rejected', () {
+    final result = SyncEngine.reconcileSnapshots(
+      playlistId: 'PL1',
+      existingVideos: const [],
+      playlistItems: const [
+        RawPlaylistItem(
+          videoId: 'v_allow',
+          position: 0,
+          title: 'US Only',
+          description: '',
+          privacyStatus: 'public',
+        ),
+        RawPlaylistItem(
+          videoId: 'v_rej',
+          position: 1,
+          title: 'Copyright Rejected',
+          description: '',
+          privacyStatus: 'public',
+        ),
+        RawPlaylistItem(
+          videoId: 'v_del',
+          position: 2,
+          title: 'Still Titled',
+          description: '',
+          privacyStatus: 'public',
+        ),
+      ],
+      detailsMap: const {
+        'v_allow': RawVideoDetails(
+          videoId: 'v_allow',
+          title: 'US Only',
+          description: '',
+          channelTitle: 'Ch',
+          channelId: 'C1',
+          regionAllowed: ['US'],
+        ),
+        'v_rej': RawVideoDetails(
+          videoId: 'v_rej',
+          title: 'Copyright Rejected',
+          description: '',
+          channelTitle: 'Ch',
+          channelId: 'C1',
+          uploadStatus: 'rejected',
+        ),
+        'v_del': RawVideoDetails(
+          videoId: 'v_del',
+          title: 'Still Titled',
+          description: '',
+          channelTitle: 'Ch',
+          channelId: 'C1',
+          uploadStatus: 'deleted',
+        ),
+      },
+      now: t1,
+      userRegionCode: 'IN',
+    );
+    final byId = {for (final v in result.videos) v.videoId: v};
+    expect(byId['v_allow']!.status, VideoStatus.regionBlocked);
+    expect(byId['v_rej']!.status, VideoStatus.unavailable);
+    expect(byId['v_del']!.status, VideoStatus.deleted);
+  });
+
   test('FirestoreRestClient encodes/decodes metadata and bytesValue thumbnails', () {
     final original = VideoSnapshot(
       playlistId: 'PL1',

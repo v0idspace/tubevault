@@ -16,6 +16,7 @@ class FirestoreRestClient {
   final http.Client _client;
 
   static const int maxBytesValueSafeLimit = 950000; // safely below 1 MiB doc limit
+  static const Duration _requestTimeout = Duration(seconds: 30);
 
   String _docsBase(String projectId) =>
       'https://firestore.googleapis.com/v1/projects/$projectId/databases/(default)/documents';
@@ -28,10 +29,12 @@ class FirestoreRestClient {
     final out = <FirebaseProjectInfo>[];
 
     // 1. Existing Firebase projects
-    final fbResp = await _client.get(
-      Uri.parse('https://firebase.googleapis.com/v1beta1/projects?pageSize=50'),
-      headers: _authHeaders(accessToken),
-    );
+    final fbResp = await _client
+        .get(
+          Uri.parse('https://firebase.googleapis.com/v1beta1/projects?pageSize=50'),
+          headers: _authHeaders(accessToken),
+        )
+        .timeout(_requestTimeout);
     if (fbResp.statusCode == 200) {
       final body = jsonDecode(fbResp.body) as Map<String, Object?>;
       final list = (body['results'] as List<Object?>?) ?? const [];
@@ -49,10 +52,12 @@ class FirestoreRestClient {
     }
 
     // 2. GCP projects eligible to enable Firebase
-    final availResp = await _client.get(
-      Uri.parse('https://firebase.googleapis.com/v1beta1/availableProjects?pageSize=50'),
-      headers: _authHeaders(accessToken),
-    );
+    final availResp = await _client
+        .get(
+          Uri.parse('https://firebase.googleapis.com/v1beta1/availableProjects?pageSize=50'),
+          headers: _authHeaders(accessToken),
+        )
+        .timeout(_requestTimeout);
     if (availResp.statusCode == 200) {
       final body = jsonDecode(availResp.body) as Map<String, Object?>;
       final list = (body['projectInfo'] as List<Object?>?) ?? const [];
@@ -87,14 +92,16 @@ class FirestoreRestClient {
     final projectId = 'tubevault-$suffix';
 
     onStatus?.call('Creating Google Cloud project "$projectId"...');
-    final createResp = await _client.post(
-      Uri.parse('https://cloudresourcemanager.googleapis.com/v1/projects'),
-      headers: _authHeaders(accessToken, json: true),
-      body: jsonEncode({
-        'projectId': projectId,
-        'name': displayName,
-      }),
-    );
+    final createResp = await _client
+        .post(
+          Uri.parse('https://cloudresourcemanager.googleapis.com/v1/projects'),
+          headers: _authHeaders(accessToken, json: true),
+          body: jsonEncode({
+            'projectId': projectId,
+            'name': displayName,
+          }),
+        )
+        .timeout(_requestTimeout);
     if (createResp.statusCode >= 300) {
       throw StateError(
         'Project creation failed (${createResp.statusCode}). '
@@ -132,11 +139,13 @@ class FirestoreRestClient {
   }) async {
     if (enableFirebaseFirst) {
       onStatus?.call('Enabling Firebase on "$projectId"...');
-      final addFb = await _client.post(
-        Uri.parse('https://firebase.googleapis.com/v1beta1/projects/$projectId:addFirebase'),
-        headers: _authHeaders(accessToken, json: true),
-        body: '{}',
-      );
+      final addFb = await _client
+          .post(
+            Uri.parse('https://firebase.googleapis.com/v1beta1/projects/$projectId:addFirebase'),
+            headers: _authHeaders(accessToken, json: true),
+            body: '{}',
+          )
+          .timeout(_requestTimeout);
       if (addFb.statusCode >= 300 && addFb.statusCode != 409) {
         final msg = addFb.body;
         if (!msg.contains('ALREADY_EXISTS')) {
@@ -155,20 +164,24 @@ class FirestoreRestClient {
     }
 
     onStatus?.call('Checking Firestore database...');
-    final dbCheck = await _client.get(
-      Uri.parse('https://firestore.googleapis.com/v1/projects/$projectId/databases/(default)'),
-      headers: _authHeaders(accessToken),
-    );
+    final dbCheck = await _client
+        .get(
+          Uri.parse('https://firestore.googleapis.com/v1/projects/$projectId/databases/(default)'),
+          headers: _authHeaders(accessToken),
+        )
+        .timeout(_requestTimeout);
     if (dbCheck.statusCode == 200) return;
 
     onStatus?.call('Enabling Firestore API on "$projectId"...');
-    final enableResp = await _client.post(
-      Uri.parse(
-        'https://serviceusage.googleapis.com/v1/projects/$projectId/services/firestore.googleapis.com:enable',
-      ),
-      headers: _authHeaders(accessToken, json: true),
-      body: '{}',
-    );
+    final enableResp = await _client
+        .post(
+          Uri.parse(
+            'https://serviceusage.googleapis.com/v1/projects/$projectId/services/firestore.googleapis.com:enable',
+          ),
+          headers: _authHeaders(accessToken, json: true),
+          body: '{}',
+        )
+        .timeout(_requestTimeout);
     if (enableResp.statusCode < 300) {
       final enableOp = jsonDecode(enableResp.body) as Map<String, Object?>;
       final opName = enableOp['name'] as String?;
@@ -191,16 +204,18 @@ class FirestoreRestClient {
             ? 'Creating free-tier Firestore database ($locationId)...'
             : 'Waiting for Firestore API propagation ($attempt/$maxAttempts)...',
       );
-      final createDb = await _client.post(
-        Uri.parse(
-          'https://firestore.googleapis.com/v1/projects/$projectId/databases?databaseId=(default)',
-        ),
-        headers: _authHeaders(accessToken, json: true),
-        body: jsonEncode({
-          'type': 'FIRESTORE_NATIVE',
-          'locationId': locationId,
-        }),
-      );
+      final createDb = await _client
+          .post(
+            Uri.parse(
+              'https://firestore.googleapis.com/v1/projects/$projectId/databases?databaseId=(default)',
+            ),
+            headers: _authHeaders(accessToken, json: true),
+            body: jsonEncode({
+              'type': 'FIRESTORE_NATIVE',
+              'locationId': locationId,
+            }),
+          )
+          .timeout(_requestTimeout);
       lastStatus = createDb.statusCode;
       lastBody = createDb.body;
       if (createDb.statusCode < 300 ||
@@ -223,10 +238,12 @@ class FirestoreRestClient {
       }
 
       // Check if database already exists (sometimes reported as 404/403 during race)
-      final recheck = await _client.get(
-        Uri.parse('https://firestore.googleapis.com/v1/projects/$projectId/databases/(default)'),
-        headers: _authHeaders(accessToken),
-      );
+      final recheck = await _client
+          .get(
+            Uri.parse('https://firestore.googleapis.com/v1/projects/$projectId/databases/(default)'),
+            headers: _authHeaders(accessToken),
+          )
+          .timeout(_requestTimeout);
       if (recheck.statusCode == 200) return;
 
       final retryable = createDb.statusCode == 404 ||
@@ -245,7 +262,9 @@ class FirestoreRestClient {
   Future<void> _pollOperation(String url, String accessToken) async {
     for (var i = 0; i < 20; i++) {
       await Future<void>.delayed(const Duration(seconds: 2));
-      final resp = await _client.get(Uri.parse(url), headers: _authHeaders(accessToken));
+      final resp = await _client
+          .get(Uri.parse(url), headers: _authHeaders(accessToken))
+          .timeout(_requestTimeout);
       if (resp.statusCode != 200) continue;
       final json = jsonDecode(resp.body) as Map<String, Object?>;
       if (json['done'] == true) {
@@ -268,11 +287,13 @@ class FirestoreRestClient {
     required PlaylistSnapshot playlist,
   }) async {
     final url = '${_docsBase(projectId)}/playlists/${Uri.encodeComponent(playlist.playlistId)}';
-    final resp = await _client.patch(
-      Uri.parse(url),
-      headers: _authHeaders(accessToken, json: true),
-      body: jsonEncode({'fields': encodePlaylistFields(playlist)}),
-    );
+    final resp = await _client
+        .patch(
+          Uri.parse(url),
+          headers: _authHeaders(accessToken, json: true),
+          body: jsonEncode({'fields': encodePlaylistFields(playlist)}),
+        )
+        .timeout(_requestTimeout);
     if (resp.statusCode >= 300) {
       throw StateError('Firestore playlist write failed (${resp.statusCode}): ${resp.body}');
     }
@@ -286,11 +307,13 @@ class FirestoreRestClient {
     final url =
         '${_docsBase(projectId)}/playlists/${Uri.encodeComponent(video.playlistId)}'
         '/videos/${Uri.encodeComponent(video.videoId)}';
-    final resp = await _client.patch(
-      Uri.parse(url),
-      headers: _authHeaders(accessToken, json: true),
-      body: jsonEncode({'fields': encodeVideoFields(video)}),
-    );
+    final resp = await _client
+        .patch(
+          Uri.parse(url),
+          headers: _authHeaders(accessToken, json: true),
+          body: jsonEncode({'fields': encodeVideoFields(video)}),
+        )
+        .timeout(_requestTimeout);
     if (resp.statusCode >= 300) {
       throw StateError('Firestore video write failed (${resp.statusCode}): ${resp.body}');
     }
@@ -311,11 +334,13 @@ class FirestoreRestClient {
     final url =
         '${_docsBase(projectId)}/playlists/${Uri.encodeComponent(playlistId)}'
         '/thumbnails/${Uri.encodeComponent(videoId)}';
-    final resp = await _client.patch(
-      Uri.parse(url),
-      headers: _authHeaders(accessToken, json: true),
-      body: jsonEncode({'fields': encodeThumbnailFields(asset)}),
-    );
+    final resp = await _client
+        .patch(
+          Uri.parse(url),
+          headers: _authHeaders(accessToken, json: true),
+          body: jsonEncode({'fields': encodeThumbnailFields(asset)}),
+        )
+        .timeout(_requestTimeout);
     if (resp.statusCode >= 300) {
       throw StateError('Firestore thumbnail write failed (${resp.statusCode}): ${resp.body}');
     }
@@ -330,7 +355,9 @@ class FirestoreRestClient {
     final url =
         '${_docsBase(projectId)}/playlists/${Uri.encodeComponent(playlistId)}'
         '/thumbnails/${Uri.encodeComponent(videoId)}';
-    final resp = await _client.get(Uri.parse(url), headers: _authHeaders(accessToken));
+    final resp = await _client
+        .get(Uri.parse(url), headers: _authHeaders(accessToken))
+        .timeout(_requestTimeout);
     if (resp.statusCode == 404) return null;
     if (resp.statusCode >= 300) {
       throw StateError('Firestore thumbnail read failed (${resp.statusCode}).');
@@ -353,7 +380,9 @@ class FirestoreRestClient {
       final qp = <String, String>{'pageSize': '100'};
       if (pageToken != null) qp['pageToken'] = pageToken;
       final uri = Uri.parse('${_docsBase(projectId)}/playlists').replace(queryParameters: qp);
-      final resp = await _client.get(uri, headers: _authHeaders(accessToken));
+      final resp = await _client
+          .get(uri, headers: _authHeaders(accessToken))
+          .timeout(_requestTimeout);
       if (resp.statusCode == 404) return out;
       if (resp.statusCode >= 300) {
         throw StateError('Firestore list playlists failed (${resp.statusCode}): ${resp.body}');
@@ -385,7 +414,9 @@ class FirestoreRestClient {
       final uri = Uri.parse(
         '${_docsBase(projectId)}/playlists/${Uri.encodeComponent(playlistId)}/videos',
       ).replace(queryParameters: qp);
-      final resp = await _client.get(uri, headers: _authHeaders(accessToken));
+      final resp = await _client
+          .get(uri, headers: _authHeaders(accessToken))
+          .timeout(_requestTimeout);
       if (resp.statusCode == 404) return out;
       if (resp.statusCode >= 300) {
         throw StateError('Firestore list videos failed (${resp.statusCode}): ${resp.body}');
