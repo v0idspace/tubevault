@@ -61,3 +61,4 @@ key.properties
 
 # Graphify local AST cache (generated graph outputs are committed)
 graphify-out/cache/
+graphify-out/.graphify_root

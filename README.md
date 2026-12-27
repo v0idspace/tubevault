@@ -1,47 +1,92 @@
+<div align="center">
+
+<img src="docs/logo.svg" alt="TubeVault" width="96" height="96" />
+
 # TubeVault
 
-Native Flutter app for **Android** and **Windows** (Linux disabled) powered by **one single Google browser-session login** — no Google Cloud project, no OAuth client JSON, no Firebase/Firestore, no 100-user cap, no 7-day token expiry, and no YouTube Data API v3 quota.
+**Back up your YouTube playlists before videos disappear — and upload your local music library to YouTube Music.**
 
-> **Legacy v1.x (OAuth + Firestore + Data API v3):** Permanently preserved at Git tag `v1.0.0` and branch `release/v1.x`.
+One native app for **Android** and **Windows**. One sign-in. No API keys, no Firebase, no cloud setup.
 
-## Core Features
+[![Platform](https://img.shields.io/badge/platform-Android%20%7C%20Windows-121620?style=flat-square&logo=flutter&logoColor=54C5F8)](#build-from-source)
+[![Setup](https://img.shields.io/badge/OAuth%20%2F%20Firebase-none%20needed-2EA043?style=flat-square)](#how-it-works)
+[![Archive](https://img.shields.io/badge/backup-.tvault.zip-FF8A50?style=flat-square)](docs/ARCHIVE_FORMAT.md)
 
-1. **YouTube Playlist Archiver & Downed-Video Detector (InnerTube + Local-First)**
-   - Uses YouTube's internal **InnerTube API** (`www.youtube.com` `WEB` + `music.youtube.com` `WEB_REMIX` fallback) with the same browser cookie session — including non-music playlists and **Liked Videos (`LL`)**.
-   - Archives full metadata (**title, channel, URL, publish date, duration, view/like counts, description, tags, category**) plus **640×480 JPEG thumbnails** stored locally in SQLite + `thumbs/` (never just URLs!).
-   - **Tombstone Protection:** When a video becomes `"Deleted video"`, `"Private video"`, copyright-struck, region-blocked, or removed from a playlist, TubeVault never overwrites the archived title, description, or thumbnail — surfacing downed items in the **Downed** tab with one-tap search.
-   - **Smart Fast Sync:** Calls `youtubei/v1/player` only for new or incomplete videos (or explicit **Deep refresh**).
+[Features](#what-it-does) · [How It Works](#how-it-works) · [Audio Formats](#audio-formats) · [Build](#build-from-source) · [Docs](#documentation)
 
-2. **Portable `.tvault.zip` Archive + Optional Google Drive Web Sync**
-   - Automatically publishes one single rolling **`tubevault-archive.tvault.zip`** (~130–230 MB, ~180 MB typical for 5,000 entries) to **`Downloads/TubeVault/tubevault-archive.tvault.zip`** (Android `MediaStore.Downloads` API 29+, `getExternalFilesDir` fallback API 24–28; Windows `Downloads\TubeVault\`).
-   - Streaming ZIP builder (`archive` package, store level 0 for JPEGs) keeps RAM usage low and verifies integrity before atomic rename.
-   - One-tap **Share**, **Show in Folder**, and non-destructive **Import & Merge** (with dry-run zip-slip/bomb/schema pre-flight checks).
-   - **Optional Google Drive Web Backend Sync** (`clients6.google.com/drive/v2internal` + resumable upload, zero UI scraping) using cookies captured in the same single login. *Note: Drive internal endpoints require live verification against an active signed-in Drive session; see [docs/DRIVE_INTERNAL_API.md](docs/DRIVE_INTERNAL_API.md).*
+</div>
 
-3. **YouTube Music Local Library Uploader**
-   - Pure-Dart streaming port of `sigma67/ytmusicapi`'s 2-step resumable upload (`https://upload.youtube.com/upload/usermusic/http`) with `409` dedup, exponential retry/backoff (`maxRetries = 6`), `429 Retry-After`, and `401/403` immediate pause.
-   - **Independent of Drive:** If Google Drive sync fails or is skipped, YT Music uploads and cloud deduplication continue unaffected.
-   - **Recursive SAF Folder Picker**, one-tap **`Scan Music Library`** (`MediaStore.Audio`, bulk filter `>= 500 KB` and `> 45 s`), **Cloud Library Dedup**, live-toggleable upload queue, Smart Auto-Follow scroll, screen WakeLock, native ARMv8 SHA-256, zero-copy `MediaStore.DATA` reads, and 4× parallel **`MediaCodec` → 320 kbps AAC-LC `.m4a`** conversion (temp files deleted right after each upload and cleaned on startup).
+---
 
-## Audio Format & Metadata FAQ
-- **Native `.mp3`, `.m4a`, `.ogg`, `.wma`:** Streamed untouched. Title, artist, album, track #, year, and embedded album art are preserved 100%.
-- **Native `.flac`:** Streamed untouched. Google archives the original FLAC (accessible via Google Takeout), **but transcodes playback streams to 256 kbps AAC**.
-- **Embedded Lyrics (`USLT`/`SYLT`/`.lrc`):** Ignored by YouTube Music's servers for personal uploads.
-- **Converted formats (`.wav`, `.aiff`, `.aac`, `.opus`, `.amr`):** Auto-converted to temp 320 kbps `.m4a` with best-effort tag & cover-art copying inside a background isolate. Original files are never modified.
-- **Out of scope in v2.0:** `.dsf` and `.oga` files are intentionally skipped.
+## What It Does
 
-## Documentation
-- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — v2.0 system diagram, module map, `YtmLoginActivity` state machine, MethodChannels, and concurrency/performance rules.
-- **[docs/ARCHIVE_FORMAT.md](docs/ARCHIVE_FORMAT.md)** — `.tvault.zip` layout, `manifest.json` + `data.json` schemas, `semanticHash`, merge rules, and zip safety limits.
-- **[docs/DRIVE_INTERNAL_API.md](docs/DRIVE_INTERNAL_API.md)** — Drive `v2internal` backend API contract, live verification checklist, and troubleshooting.
-- **[docs/AI_MAINTENANCE_GUIDE.md](docs/AI_MAINTENANCE_GUIDE.md)** — Diagnostic runbook for future maintainers and AI coding agents.
+TubeVault is a lightweight Flutter app with **two jobs**:
 
-## Local Build & Test (Zero Secrets Required!)
-```powershell
-$env:JAVA_TOOL_OPTIONS = "-Djava.net.preferIPv4Stack=true" # avoids Java IPv6 Gradle hangs on Windows
+### 1. Archive YouTube Playlists & Catch Deleted Videos
+Songs vanish from playlists all the time due to copyright claims or deletions — leaving behind only `"Deleted video"` with no clue what used to be there.
+
+- Saves each video's **title, description, channel, publish date, duration, view/like counts, tags, and URL**.
+- Stores the actual **640×480 JPEG thumbnail image** locally (not just a link that dies with the video).
+- **Never overwrites saved info** when a video later turns deleted, private, region-blocked, or removed — and lists them together in the **Downed** tab so you can search for them again.
+- Keeps everything in a single portable file: **`tubevault-archive.tvault.zip`** (~180 MB typical for 5,000 entries), saved in `Downloads/TubeVault/` for easy sharing, importing, or optional Google Drive sync.
+
+### 2. Upload Local Music to YouTube Music
+There is no official Android or Windows app for bulk-uploading personal music files to `music.youtube.com`.
+
+- Scans your entire **Music Library** or **nested folders** automatically (filtering out short ringtones and sound effects on bulk scans).
+- **Skips duplicates across devices** by scanning what is already in your YouTube Music cloud library and unchecking matches automatically.
+- **Auto-converts unsupported formats** (`.wav`, `.aiff`, `.opus`, `.aac`, `.amr`) to **320 kbps AAC `.m4a`** using hardware acceleration on Android (`ffmpeg` on Windows) — originals are never touched, and temp files are deleted right after upload.
+- Supports **parallel uploads**, live queue toggling, smart auto-follow scrolling, and screen wake-lock for large libraries.
+
+---
+
+## How It Works
+
+1. **Sign in once** (Android uses a built-in login screen; Windows uses pasted browser headers or `browser.json` — zero WebView overhead during daily use).
+2. **Sync playlists** to save metadata + thumbnails locally into SQLite and `Downloads/TubeVault/tubevault-archive.tvault.zip`.
+3. **Upload music** directly from your device to your private YouTube Music library.
+4. **Move between devices** by sharing/importing the `.tvault.zip` file — or enable optional Google Drive backend sync *(experimental; see [docs/DRIVE_INTERNAL_API.md](docs/DRIVE_INTERNAL_API.md))*.
+
+> **No developer keys required:** Anyone can install, fork, or compile TubeVault with zero Google Cloud project, zero OAuth client JSON, zero Firebase setup, and no 100-user testing cap.
+
+---
+
+## Audio Formats
+
+| Format | What Happens | Quality & Tags |
+| :--- | :--- | :--- |
+| `.mp3`, `.m4a`, `.ogg`, `.wma` | Uploaded untouched | Tags & cover art preserved 100% |
+| `.flac` | Uploaded untouched | Original archived in Google Takeout; streams as 256 kbps AAC |
+| `.wav`, `.aiff`, `.aac`, `.opus`, `.amr` | Auto-converted → temp 320 kbps `.m4a` | Best-effort tag & cover copy; original untouched |
+| Embedded lyrics (`USLT`/`SYLT`) | — | Ignored by YouTube Music servers |
+
+---
+
+## Build From Source
+
+No secrets or `--dart-define` flags are needed.
+
+```bash
 flutter pub get
 flutter analyze
 flutter test
-flutter build apk --release
+flutter build apk --release        # Android
+flutter build windows --release    # Windows
 ```
-No `--dart-define` flags or API keys are needed to fork, build, or release TubeVault v2.0.
+
+Pre-built Android APKs and Windows `.zip` packages are also produced automatically on every push/tag via GitHub Actions (`.github/workflows/build-release.yml`).
+
+---
+
+## Documentation
+
+- **[Architecture](docs/ARCHITECTURE.md)** — system design, login state machine, MethodChannels, and concurrency rules
+- **[Archive Format](docs/ARCHIVE_FORMAT.md)** — `.tvault.zip` layout, JSON schema, merge rules, and safety checks
+- **[Drive Internal API](docs/DRIVE_INTERNAL_API.md)** — `v2internal` backend sync contract & live verification checklist
+- **[Maintenance Guide](docs/AI_MAINTENANCE_GUIDE.md)** — troubleshooting runbook for maintainers and AI coding agents
+
+> Legacy v1.x (which used OAuth + Data API v3 + Firestore) is kept as source only at tag `v1.0.0` / branch `release/v1.x`.
+
+## Disclaimer
+
+TubeVault uses undocumented YouTube Music, YouTube InnerTube, and Google Drive web endpoints with your own signed-in session. Upstream changes by Google may require periodic updates. Never commit cookies, `browser.json`, or `.har` captures.
