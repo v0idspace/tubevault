@@ -400,6 +400,7 @@ class UploadItem {
     this.errorMessage = '',
     this.selected = true,
     this.inCloudLibrary = false,
+    this.localPath = '',
   });
 
   final String path;
@@ -414,6 +415,7 @@ class UploadItem {
   final String errorMessage;
   final bool selected;
   final bool inCloudLibrary;
+  final String localPath;
 
   String get displayTitle => title.isNotEmpty ? title : fileName;
 
@@ -427,6 +429,7 @@ class UploadItem {
     String? errorMessage,
     bool? selected,
     bool? inCloudLibrary,
+    String? localPath,
   }) =>
       UploadItem(
         path: path,
@@ -441,6 +444,7 @@ class UploadItem {
         errorMessage: errorMessage ?? this.errorMessage,
         selected: selected ?? this.selected,
         inCloudLibrary: inCloudLibrary ?? this.inCloudLibrary,
+        localPath: localPath ?? this.localPath,
       );
 }
 

@@ -32,8 +32,8 @@ class MainActivity : FlutterActivity() {
 
     // Keep file staging/scanning completely independent from audio transcoding so
     // a long Opus/WAV conversion never blocks parallel MP3/FLAC uploads.
-    private val ioExecutor = Executors.newFixedThreadPool(4)
-    private val convertExecutor = Executors.newFixedThreadPool(2)
+    private val ioExecutor = Executors.newFixedThreadPool(6)
+    private val convertExecutor = Executors.newFixedThreadPool(4)
     private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -131,6 +131,21 @@ class MainActivity : FlutterActivity() {
                                 mainHandler.post { result.success(path) }
                             } catch (e: Exception) {
                                 mainHandler.post { result.error("COPY_FAILED", e.message ?: e.toString(), null) }
+                            }
+                        }
+                    }
+                    "sha256File" -> {
+                        val path = call.argument<String>("path")
+                        if (path.isNullOrBlank()) {
+                            result.error("BAD_ARGS", "path is required", null)
+                            return@setMethodCallHandler
+                        }
+                        ioExecutor.execute {
+                            try {
+                                val hash = AndroidMediaScanner.sha256File(path)
+                                mainHandler.post { result.success(hash) }
+                            } catch (e: Exception) {
+                                mainHandler.post { result.error("HASH_FAILED", e.message ?: e.toString(), null) }
                             }
                         }
                     }

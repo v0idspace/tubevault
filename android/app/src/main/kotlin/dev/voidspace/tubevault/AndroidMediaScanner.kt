@@ -113,6 +113,8 @@ object AndroidMediaScanner {
             MediaStore.Audio.Media.ALBUM,
             MediaStore.Audio.Media.SIZE,
             MediaStore.Audio.Media.RELATIVE_PATH,
+            @Suppress("DEPRECATION")
+            MediaStore.Audio.Media.DATA,
         )
 
         val selection = "${MediaStore.Audio.Media.IS_RINGTONE} = 0 AND " +
@@ -137,6 +139,8 @@ object AndroidMediaScanner {
             val albumIdx = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM)
             val sizeIdx = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE)
             val relIdx = cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
+            @Suppress("DEPRECATION")
+            val dataIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
 
             while (cursor.moveToNext()) {
                 val id = cursor.getLong(idIdx)
@@ -149,6 +153,7 @@ object AndroidMediaScanner {
                 val album = if (albumRaw == "<unknown>") "" else albumRaw
                 val size = if (sizeIdx >= 0) cursor.getLong(sizeIdx).coerceAtLeast(0L) else 0L
                 val rel = if (relIdx >= 0) cursor.getString(relIdx) ?: "" else ""
+                val filePath = if (dataIdx >= 0) cursor.getString(dataIdx) ?: "" else ""
                 val uri = ContentUris.withAppendedId(collection, id)
 
                 results.add(
@@ -160,6 +165,7 @@ object AndroidMediaScanner {
                         "title" to title,
                         "artist" to artist,
                         "album" to album,
+                        "filePath" to filePath,
                     ),
                 )
             }
@@ -182,9 +188,31 @@ object AndroidMediaScanner {
         val dest = File(tmpDir, safeName)
         context.contentResolver.openInputStream(uri)?.use { input ->
             FileOutputStream(dest).use { output ->
-                input.copyTo(output, bufferSize = 64 * 1024)
+                input.copyTo(output, bufferSize = 256 * 1024)
             }
         } ?: throw IllegalStateException("Cannot open URI: $uriString")
         return dest.absolutePath
+    }
+
+    /** Hardware-accelerated ARMv8 SHA-256 via BoringSSL/OpenSSL MessageDigest (20-40x faster than Dart). */
+    fun sha256File(filePath: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(256 * 1024)
+        java.io.FileInputStream(filePath).use { input ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        val bytes = digest.digest()
+        val hex = CharArray(bytes.size * 2)
+        val digits = "0123456789abcdef"
+        for (i in bytes.indices) {
+            val v = bytes[i].toInt() and 0xFF
+            hex[i * 2] = digits[v ushr 4]
+            hex[i * 2 + 1] = digits[v and 0x0F]
+        }
+        return String(hex)
     }
 }

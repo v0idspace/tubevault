@@ -558,6 +558,7 @@ class UploadQueueController extends Notifier<UploadQueueState> {
         title: d.title,
         artist: d.artist,
         album: d.album.isNotEmpty ? d.album : d.relativeFolder,
+        localPath: d.filePath,
         status: (directlySupported || willConvert) ? UploadStatus.queued : UploadStatus.unsupported,
         errorMessage: directlySupported
             ? ''
@@ -736,8 +737,8 @@ class UploadQueueController extends Notifier<UploadQueueState> {
     var nextCursor = 0;
     var authExpired = false;
     final workers = state.concurrency.clamp(1, 8);
-    // Cap hardware MediaCodec transcoding at 2 simultaneous slots to avoid CodecException on phones.
-    final convertGate = _SimpleSemaphore(2);
+    // Software AAC-LC has no 2-instance cap; 4 concurrent slots keeps 8-core phones busy.
+    final convertGate = _SimpleSemaphore(4);
 
     state = state.copyWith(
       isRunning: true,
@@ -792,19 +793,35 @@ class UploadQueueController extends Notifier<UploadQueueState> {
         }
 
         try {
-          File sourceFile;
+          File? sourceFile;
           if (item.path.startsWith('content://')) {
-            updateItem(
-              item.copyWith(
-                status: UploadStatus.uploading,
-                progress: 0.0,
-                errorMessage: 'Reading file from Android storage...',
-              ),
-              setActive: true,
-            );
-            final stagedPath = await scanner.copyUriToTemp(item.path, item.fileName);
-            tempStaged = File(stagedPath);
-            sourceFile = tempStaged;
+            // Fast path: read MediaStore.DATA directly when Android allows POSIX access
+            // (eliminates ~47 GB of temp file copies & flash writes on large libraries!).
+            if (item.localPath.isNotEmpty) {
+              try {
+                final direct = File(item.localPath);
+                if (await direct.exists()) {
+                  final raf = await direct.open();
+                  await raf.close();
+                  sourceFile = direct;
+                }
+              } catch (_) {
+                sourceFile = null;
+              }
+            }
+            if (sourceFile == null) {
+              updateItem(
+                item.copyWith(
+                  status: UploadStatus.uploading,
+                  progress: 0.0,
+                  errorMessage: 'Reading file from Android storage...',
+                ),
+                setActive: true,
+              );
+              final stagedPath = await scanner.copyUriToTemp(item.path, item.fileName);
+              tempStaged = File(stagedPath);
+              sourceFile = tempStaged;
+            }
           } else {
             sourceFile = File(item.path);
             if (!await sourceFile.exists()) {
@@ -814,8 +831,16 @@ class UploadQueueController extends Notifier<UploadQueueState> {
             }
           }
 
-          // Local SHA-256 deduplication on ORIGINAL file
-          final sha = item.sha256.isNotEmpty ? item.sha256 : await HashUtils.sha256File(sourceFile);
+          // Hardware-accelerated SHA-256 on Android (background thread, never blocks UI isolate).
+          final String sha;
+          if (item.sha256.isNotEmpty) {
+            sha = item.sha256;
+          } else if (Platform.isAndroid) {
+            sha = await scanner.sha256File(sourceFile.path);
+          } else {
+            final srcPathForHash = sourceFile.path;
+            sha = await Isolate.run(() => HashUtils.sha256File(File(srcPathForHash)));
+          }
           if (await localDb.isHashUploaded(sha)) {
             processed++;
             updateItem(

@@ -9,6 +9,7 @@ class DiscoveredAudioItem {
     this.title = '',
     this.artist = '',
     this.album = '',
+    this.filePath = '',
   });
 
   final String uri;
@@ -18,6 +19,7 @@ class DiscoveredAudioItem {
   final String title;
   final String artist;
   final String album;
+  final String filePath;
 
   static DiscoveredAudioItem fromMap(Map<Object?, Object?> m) => DiscoveredAudioItem(
         uri: (m['uri'] as String?) ?? '',
@@ -27,6 +29,7 @@ class DiscoveredAudioItem {
         title: (m['title'] as String?) ?? '',
         artist: (m['artist'] as String?) ?? '',
         album: (m['album'] as String?) ?? '',
+        filePath: (m['filePath'] as String?) ?? '',
       );
 }
 
@@ -69,5 +72,13 @@ class MediaScannerService {
       throw StateError('Failed to stage $fileName for upload.');
     }
     return path;
+  }
+
+  Future<String> sha256File(String filePath) async {
+    final hash = await _channel.invokeMethod<String>('sha256File', {'path': filePath});
+    if (hash == null || hash.isEmpty) {
+      throw StateError('Failed to hash $filePath natively.');
+    }
+    return hash;
   }
 }

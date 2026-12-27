@@ -149,38 +149,53 @@ object AudioConverter {
                 }
             }
 
-            fun feedPcmToEncoder(pcm16Bytes: ByteArray, ptsUs: Long, isEos: Boolean) {
-                var offset = 0
-                while (offset < pcm16Bytes.size || (isEos && offset == 0)) {
-                    val encInIdx = encoder.dequeueInputBuffer(0L)
-                    if (encInIdx < 0) {
-                        if (!drainEncoder(0L)) {
-                            drainEncoder(WAIT_TIMEOUT_US)
+            fun feedPcmBufferToEncoder(src: ByteBuffer, ptsUs: Long, isEos: Boolean) {
+                val origStart = src.position()
+                val origLimit = src.limit()
+                var sentEosFlag = false
+                try {
+                    while (src.hasRemaining() || (isEos && !sentEosFlag)) {
+                        val encInIdx = encoder.dequeueInputBuffer(0L)
+                        if (encInIdx < 0) {
+                            if (!drainEncoder(0L)) {
+                                drainEncoder(WAIT_TIMEOUT_US)
+                            }
+                            continue
                         }
-                        continue
+                        val encInBuf = encoder.getInputBuffer(encInIdx)!!
+                        encInBuf.clear()
+                        val beforePos = src.position()
+                        val chunkLen = minOf(encInBuf.remaining(), src.remaining())
+                        if (chunkLen > 0) {
+                            src.limit(beforePos + chunkLen)
+                            encInBuf.put(src)
+                            src.limit(origLimit)
+                        } else if (src.hasRemaining()) {
+                            encoder.queueInputBuffer(encInIdx, 0, 0, ptsUs, 0)
+                            if (!drainEncoder(0L)) drainEncoder(WAIT_TIMEOUT_US)
+                            continue
+                        }
+                        val sendEos = isEos && !src.hasRemaining()
+                        val chunkPts = ptsUs + ((beforePos - origStart) / (channelCount * 2L)) * 1_000_000L / sampleRate
+                        encoder.queueInputBuffer(
+                            encInIdx,
+                            0,
+                            chunkLen,
+                            chunkPts,
+                            if (sendEos) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0,
+                        )
+                        if (sendEos) {
+                            sentEosFlag = true
+                            encoderInputDone = true
+                            return
+                        }
                     }
-                    val encInBuf = encoder.getInputBuffer(encInIdx)!!
-                    encInBuf.clear()
-                    val chunkLen = minOf(encInBuf.remaining(), pcm16Bytes.size - offset)
-                    if (chunkLen > 0) {
-                        encInBuf.put(pcm16Bytes, offset, chunkLen)
-                        offset += chunkLen
-                    }
-                    val sendEos = isEos && offset >= pcm16Bytes.size
-                    val chunkPts = ptsUs + ((offset - chunkLen) / (channelCount * 2L)) * 1_000_000L / sampleRate
-                    encoder.queueInputBuffer(
-                        encInIdx,
-                        0,
-                        chunkLen,
-                        chunkPts,
-                        if (sendEos) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0,
-                    )
-                    if (sendEos) {
-                        encoderInputDone = true
-                        return
-                    }
+                } finally {
+                    src.limit(origLimit)
                 }
             }
+
+            val emptyBuffer = ByteBuffer.allocateDirect(0)
 
             while (!encoderDone) {
                 var didWork = false
@@ -190,55 +205,64 @@ object AudioConverter {
                     val sampleSize = extractor.readSampleData(rawReadBuffer, 0)
                     if (sampleSize < 0) {
                         val ptsUs = (totalBytesRead / bytesPerFrame.coerceAtLeast(1)) * 1_000_000L / sampleRate
-                        feedPcmToEncoder(ByteArray(0), ptsUs, isEos = true)
+                        emptyBuffer.clear()
+                        feedPcmBufferToEncoder(emptyBuffer, ptsUs, isEos = true)
                     } else {
                         val ptsUs = (totalBytesRead / bytesPerFrame.coerceAtLeast(1)) * 1_000_000L / sampleRate
                         rawReadBuffer.limit(sampleSize)
-                        val pcm16 = normalizeToPcm16(rawReadBuffer, pcmEncoding, sourceChannels, channelCount)
+                        val pcmBuf = if (pcmEncoding == AudioFormat.ENCODING_PCM_16BIT && sourceChannels == channelCount) {
+                            rawReadBuffer
+                        } else {
+                            ByteBuffer.wrap(normalizeToPcm16(rawReadBuffer, pcmEncoding, sourceChannels, channelCount))
+                        }
                         totalBytesRead += sampleSize
-                        feedPcmToEncoder(pcm16, ptsUs, isEos = false)
+                        feedPcmBufferToEncoder(pcmBuf, ptsUs, isEos = false)
                         extractor.advance()
                     }
                 } else if (!isRawPcm) {
-                    if (!extractorDone) {
+                    // Saturate decoder input queue before draining output.
+                    while (!extractorDone) {
                         val decInIdx = decoder!!.dequeueInputBuffer(0L)
-                        if (decInIdx >= 0) {
-                            didWork = true
-                            val decInBuf = decoder.getInputBuffer(decInIdx)!!
-                            val sampleSize = extractor.readSampleData(decInBuf, 0)
-                            if (sampleSize < 0) {
-                                decoder.queueInputBuffer(
-                                    decInIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM,
-                                )
-                                extractorDone = true
-                            } else {
-                                decoder.queueInputBuffer(
-                                    decInIdx, 0, sampleSize, extractor.sampleTime.coerceAtLeast(0L), 0,
-                                )
-                                extractor.advance()
-                            }
+                        if (decInIdx < 0) break
+                        didWork = true
+                        val decInBuf = decoder.getInputBuffer(decInIdx)!!
+                        val sampleSize = extractor.readSampleData(decInBuf, 0)
+                        if (sampleSize < 0) {
+                            decoder.queueInputBuffer(
+                                decInIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM,
+                            )
+                            extractorDone = true
+                        } else {
+                            decoder.queueInputBuffer(
+                                decInIdx, 0, sampleSize, extractor.sampleTime.coerceAtLeast(0L), 0,
+                            )
+                            extractor.advance()
                         }
                     }
 
-                    if (!decoderDone) {
+                    // Drain up to 16 ready decoder outputs directly into encoder (zero ByteArray copy).
+                    var decDrained = 0
+                    while (!decoderDone && decDrained < 16) {
                         val decOutIdx = decoder!!.dequeueOutputBuffer(decBufferInfo, 0L)
                         if (decOutIdx >= 0) {
                             didWork = true
+                            decDrained++
                             val decOutBuf = decoder.getOutputBuffer(decOutIdx)
                             val eos = decBufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                             if (decBufferInfo.size > 0 && decOutBuf != null) {
                                 decOutBuf.position(decBufferInfo.offset)
                                 decOutBuf.limit(decBufferInfo.offset + decBufferInfo.size)
-                                val bytes = ByteArray(decBufferInfo.size)
-                                decOutBuf.get(bytes)
-                                feedPcmToEncoder(bytes, decBufferInfo.presentationTimeUs, isEos = eos)
+                                feedPcmBufferToEncoder(decOutBuf, decBufferInfo.presentationTimeUs, isEos = eos)
                             } else if (eos) {
-                                feedPcmToEncoder(ByteArray(0), decBufferInfo.presentationTimeUs, isEos = true)
+                                emptyBuffer.clear()
+                                feedPcmBufferToEncoder(emptyBuffer, decBufferInfo.presentationTimeUs, isEos = true)
                             }
                             decoder.releaseOutputBuffer(decOutIdx, false)
                             if (eos) decoderDone = true
                         } else if (decOutIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                             didWork = true
+                        } else {
+                            break
                         }
                     }
                 }

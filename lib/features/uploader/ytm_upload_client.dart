@@ -138,10 +138,18 @@ class YtmUploadClient {
 
         final responseFuture = _client.send(uploadReq);
         var sent = 0;
-        await for (final chunk in file.openRead()) {
-          uploadReq.sink.add(chunk);
-          sent += chunk.length;
-          onProgress?.call((sent / fileSize).clamp(0.0, 1.0));
+        const chunkSize = 256 * 1024; // 4x fewer event-loop hops vs default 64 KB openRead()
+        final raf = await file.open();
+        try {
+          while (true) {
+            final chunk = await raf.read(chunkSize);
+            if (chunk.isEmpty) break;
+            uploadReq.sink.add(chunk);
+            sent += chunk.length;
+            onProgress?.call((sent / fileSize).clamp(0.0, 1.0));
+          }
+        } finally {
+          await raf.close();
         }
         await uploadReq.sink.close();
 
