@@ -186,6 +186,41 @@ void main() {
     expect(split.album, 'Led Zeppelin IV');
   });
 
+  test('matches Unicode Japanese/Hindi titles without stripping non-ASCII letters', () {
+    final index = YtmLibraryClient.buildMatchIndex(const [
+      CloudUploadedTrack(
+        entityId: 'e5',
+        videoId: 'v5',
+        title: 'ミッシング',
+        artist: 'Reol • 虚構集',
+      ),
+      CloudUploadedTrack(
+        entityId: 'e6',
+        videoId: 'v6',
+        title: '傍観',
+        artist: '凛として時雨 • #3',
+      ),
+    ]);
+
+    const reol = UploadItem(
+      path: '/music/ミッシング.flac',
+      fileName: 'ミッシング.flac',
+      sizeBytes: 40000,
+      title: 'ミッシング',
+      artist: 'Reol',
+    );
+    const sigure = UploadItem(
+      path: '/music/09. 傍観.mp3',
+      fileName: '09. 傍観.mp3',
+      sizeBytes: 12000,
+      title: '傍観',
+      artist: '凛として時雨',
+    );
+
+    expect(YtmLibraryClient.matchesCloudIndex(reol, index), isTrue);
+    expect(YtmLibraryClient.matchesCloudIndex(sigure, index), isTrue);
+  });
+
   test('parses multi-tab FEmusic_library_privately_owned_tracks where tabs[0] is empty', () {
     final fakeResponse = <String, Object?>{
       'contents': {

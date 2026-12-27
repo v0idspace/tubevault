@@ -93,10 +93,15 @@ class _UploaderScreenState extends ConsumerState<UploaderScreen> {
 
   void _scrollToListPosition(int visibleIdx) {
     if (!_scrollController.hasClients || visibleIdx < 0) return;
-    final viewport = _scrollController.position.viewportDimension;
-    // Center the active row cleanly inside the viewport (0.0 px drift at any index!).
-    final target = (visibleIdx * _rowExtent - (viewport - _rowExtent) / 2)
-        .clamp(0.0, _scrollController.position.maxScrollExtent);
+    final pos = _scrollController.position;
+    final itemTop = visibleIdx * _rowExtent;
+    final itemBottom = itemTop + _rowExtent;
+    // Skip scrolling if the active song is already comfortably visible on screen.
+    if (itemTop >= pos.pixels + 12 && itemBottom <= pos.pixels + pos.viewportDimension - 12) {
+      return;
+    }
+    final target = (itemTop - (pos.viewportDimension - _rowExtent) / 2)
+        .clamp(0.0, pos.maxScrollExtent);
     _scrollController.animateTo(
       target,
       duration: const Duration(milliseconds: 280),

@@ -60,12 +60,13 @@ class YtmLibraryClient {
 
   /// Normalizes a song title/artist/filename for cross-device duplicate matching
   /// against YouTube Music's cloud uploaded library.
+  /// Unicode-aware (`\p{L}\p{N}`) so Japanese, Hindi, Korean, etc. stay intact!
   static String normalizeKey(String value) {
     return value
         .toLowerCase()
         .replaceAll(RegExp(r'\.(mp3|m4a|flac|ogg|wma|wav|aiff|aif|aac|opus|amr)$'), '')
         .replaceAll(RegExp(r'^\d{1,3}[\s._-]+'), '') // strip leading track numbers like "04. "
-        .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
+        .replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), ' ')
         .trim();
   }
 
@@ -107,8 +108,8 @@ class YtmLibraryClient {
     final candidateTitles = <String>{
       if (item.title.isNotEmpty) normalizeKey(item.title),
       normalizeKey(item.fileName),
-      // Also try raw lowercase without stripping leading digits (e.g. "1984.mp3")
-      item.title.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), ' ').trim(),
+      // Also try without stripping leading digits (e.g. "1984.mp3")
+      item.title.toLowerCase().replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), ' ').trim(),
     }..remove('');
     final na = normalizeKey(item.artist);
 

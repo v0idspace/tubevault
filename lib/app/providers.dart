@@ -757,9 +757,18 @@ class UploadQueueController extends Notifier<UploadQueueState> {
         void updateItem(UploadItem next, {String? message, bool setActive = false}) {
           final copy = [...state.items];
           if (i < copy.length) copy[i] = next;
+          // Keep Follow Current strictly calm during parallel uploads: track the
+          // LOWEST index currently uploading/converting so it never bounces back & forth!
+          var nextActive = state.activeIndex;
+          if (setActive) {
+            final leading = copy.indexWhere(
+              (e) => e.status == UploadStatus.uploading || e.status == UploadStatus.converting,
+            );
+            nextActive = leading >= 0 ? leading : i;
+          }
           state = state.copyWith(
             items: copy,
-            activeIndex: setActive ? i : state.activeIndex,
+            activeIndex: nextActive,
             batchProcessed: processed,
             statusMessage: message ?? state.statusMessage,
           );
