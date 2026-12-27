@@ -146,6 +146,46 @@ void main() {
     expect(YtmLibraryClient.matchesCloudIndex(differentArtist, index), isFalse);
   });
 
+  test('matches YouTube Music combined "Artist • Album" column and strips track numbers', () {
+    final index = YtmLibraryClient.buildMatchIndex(const [
+      CloudUploadedTrack(
+        entityId: 'e3',
+        videoId: 'v3',
+        title: 'Stairway to Heaven (Remaster)',
+        artist: 'Led Zeppelin • Led Zeppelin IV (Deluxe Edition)',
+        album: '',
+      ),
+      CloudUploadedTrack(
+        entityId: 'e4',
+        videoId: 'v4',
+        title: 'Egiye De',
+        artist: 'Arijit Singh • Desi Love Tracks',
+        album: '',
+      ),
+    ]);
+
+    const zeppelin = UploadItem(
+      path: '/music/04. Stairway to Heaven (Remaster).flac',
+      fileName: '04. Stairway to Heaven (Remaster).flac',
+      sizeBytes: 50000,
+      title: 'Stairway to Heaven (Remaster)',
+      artist: 'Led Zeppelin',
+    );
+    const arijit = UploadItem(
+      path: '/music/Egiye De.mp3',
+      fileName: 'Egiye De.mp3',
+      sizeBytes: 5000,
+      title: 'Egiye De',
+      artist: 'Arijit Singh',
+    );
+
+    expect(YtmLibraryClient.matchesCloudIndex(zeppelin, index), isTrue);
+    expect(YtmLibraryClient.matchesCloudIndex(arijit, index), isTrue);
+    final split = YtmLibraryClient.splitSecondaryColumn('Led Zeppelin • Led Zeppelin IV', '');
+    expect(split.artist, 'Led Zeppelin');
+    expect(split.album, 'Led Zeppelin IV');
+  });
+
   test('parses multi-tab FEmusic_library_privately_owned_tracks where tabs[0] is empty', () {
     final fakeResponse = <String, Object?>{
       'contents': {

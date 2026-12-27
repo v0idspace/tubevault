@@ -354,7 +354,31 @@ class _SimpleSemaphore {
 class UploadQueueController extends Notifier<UploadQueueState> {
   static const _wakelockChannel = MethodChannel('dev.voidspace.tubevault/wakelock');
   bool _cancelRequested = false;
-  ({Set<String> titleArtist, Set<String> titles})? _cloudIndex;
+  ({Map<String, Set<String>> artistsByTitle, Set<String> titles})? _cloudIndex;
+
+  /// Applies already-loaded cloud tracks (e.g. from the Library tab) so songs
+  /// already in YouTube Music are auto-unchecked immediately without an extra scan!
+  void applyCloudTracks(List<CloudUploadedTrack> cloudTracks) {
+    if (cloudTracks.isEmpty) return;
+    _cloudIndex = YtmLibraryClient.buildMatchIndex(cloudTracks);
+    var matched = 0;
+    final updated = state.items.map((item) {
+      final isMatch = YtmLibraryClient.matchesCloudIndex(item, _cloudIndex!);
+      if (isMatch) {
+        matched++;
+        return item.copyWith(
+          inCloudLibrary: true,
+          selected: state.skipCloudDuplicates ? false : item.selected,
+        );
+      }
+      return item;
+    }).toList();
+    state = state.copyWith(
+      items: updated,
+      cloudTotalCount: cloudTracks.length,
+      cloudMatchedCount: matched,
+    );
+  }
 
   @override
   UploadQueueState build() => const UploadQueueState();
@@ -547,8 +571,17 @@ class UploadQueueController extends Notifier<UploadQueueState> {
         items: all,
         cloudMatchedCount: all.where((e) => e.inCloudLibrary).length,
         statusMessage:
-            'Added ${added.length} track(s)${matched > 0 ? ' ($matched already in cloud)' : ''}.',
+            'Added ${added.length} track(s)${matched > 0 ? ' ($matched already in cloud & deselected)' : ''}.',
       );
+      // If cloud library wasn't indexed yet, apply cached Library data or scan automatically!
+      if (_cloudIndex == null) {
+        final cached = ref.read(cloudLibraryProvider).value;
+        if (cached != null && cached.isNotEmpty) {
+          applyCloudTracks(cached);
+        } else {
+          unawaited(scanCloudLibraryAndMatch());
+        }
+      }
     } else {
       state = state.copyWith(statusMessage: 'No new audio files found.');
     }

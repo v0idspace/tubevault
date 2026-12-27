@@ -22,7 +22,9 @@ class UploaderScreen extends ConsumerStatefulWidget {
 class _UploaderScreenState extends ConsumerState<UploaderScreen> {
   final _scrollController = ScrollController();
   final _searchController = TextEditingController();
-  static const double _estimatedItemHeight = 82.0;
+  // Exact fixed height per queue row (78px card + 6px bottom gap) so auto-scroll
+  // is pixel-accurate at song #1 AND song #3,500!
+  static const double _rowExtent = 84.0;
 
   bool _followActive = true;
   bool _hideCompleted = false;
@@ -91,17 +93,25 @@ class _UploaderScreenState extends ConsumerState<UploaderScreen> {
 
   void _scrollToListPosition(int visibleIdx) {
     if (!_scrollController.hasClients || visibleIdx < 0) return;
-    final target = (visibleIdx * _estimatedItemHeight - 100)
+    final viewport = _scrollController.position.viewportDimension;
+    // Center the active row cleanly inside the viewport (0.0 px drift at any index!).
+    final target = (visibleIdx * _rowExtent - (viewport - _rowExtent) / 2)
         .clamp(0.0, _scrollController.position.maxScrollExtent);
     _scrollController.animateTo(
       target,
-      duration: const Duration(milliseconds: 300),
+      duration: const Duration(milliseconds: 280),
       curve: Curves.easeOutCubic,
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<AsyncValue<List<CloudUploadedTrack>>>(cloudLibraryProvider, (_, next) {
+      final tracks = next.value;
+      if (tracks != null && tracks.isNotEmpty) {
+        ref.read(uploadQueueProvider.notifier).applyCloudTracks(tracks);
+      }
+    });
     final queue = ref.watch(uploadQueueProvider);
     final account = ref.watch(accountProvider).value;
     final scheme = Theme.of(context).colorScheme;
@@ -165,14 +175,14 @@ class _UploaderScreenState extends ConsumerState<UploaderScreen> {
         ],
       ),
       floatingActionButton: queue.isRunning && !_followActive && queue.activeIndex >= 0
-          ? FloatingActionButton.extended(
+          ? FloatingActionButton(
+              tooltip: 'Follow current upload',
               onPressed: () {
                 setState(() => _followActive = true);
                 final visiblePos = visibleIndices.indexOf(queue.activeIndex);
                 if (visiblePos >= 0) _scrollToListPosition(visiblePos);
               },
-              icon: const Icon(Icons.my_location_rounded),
-              label: const Text('Follow Current'),
+              child: const Icon(Icons.my_location_rounded),
             )
           : null,
       body: Column(
@@ -440,11 +450,11 @@ class _UploaderScreenState extends ConsumerState<UploaderScreen> {
                     child: Scrollbar(
                       controller: _scrollController,
                       interactive: true,
-                      child: ListView.separated(
+                      child: ListView.builder(
                         controller: _scrollController,
+                        itemExtent: _rowExtent,
                         padding: const EdgeInsets.fromLTRB(16, 4, 16, 92),
                         itemCount: visibleIndices.length,
-                        separatorBuilder: (_, _) => const SizedBox(height: 6),
                         itemBuilder: (context, pos) {
                           final idx = visibleIndices[pos];
                           final item = queue.items[idx];
@@ -461,87 +471,89 @@ class _UploaderScreenState extends ConsumerState<UploaderScreen> {
                             UploadStatus.queued => scheme.onSurfaceVariant,
                           };
 
-                          return Card(
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                              side: BorderSide(
-                                color: isActive ? scheme.primary : scheme.outlineVariant,
-                                width: isActive ? 1.6 : 1.0,
+                          return Padding(
+                            padding: const EdgeInsets.only(bottom: 6),
+                            child: Card(
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(14),
+                                side: BorderSide(
+                                  color: isActive ? scheme.primary : scheme.outlineVariant,
+                                  width: isActive ? 1.6 : 1.0,
+                                ),
                               ),
-                            ),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      Checkbox(
-                                        value: item.selected,
-                                        onChanged: (item.status == UploadStatus.unsupported || isActive)
-                                            ? null
-                                            : (_) => ref
-                                                .read(uploadQueueProvider.notifier)
-                                                .toggleItemSelected(item.path),
-                                      ),
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              item.displayTitle,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: text.titleSmall?.copyWith(fontWeight: FontWeight.w600),
-                                            ),
-                                            Text(
-                                              '${item.artist.isNotEmpty ? '${item.artist} • ' : ''}'
-                                              '${Formatters.fileSize(item.sizeBytes)} • ${item.status.label}',
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: text.bodySmall?.copyWith(color: color),
-                                            ),
-                                          ],
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Checkbox(
+                                          value: item.selected,
+                                          onChanged: (item.status == UploadStatus.unsupported || isActive)
+                                              ? null
+                                              : (_) => ref
+                                                  .read(uploadQueueProvider.notifier)
+                                                  .toggleItemSelected(item.path),
                                         ),
-                                      ),
-                                      if (item.inCloudLibrary)
-                                        Padding(
-                                          padding: const EdgeInsets.only(right: 8),
-                                          child: Tooltip(
-                                            message: 'Already in YouTube Music cloud library',
-                                            child: Icon(
-                                              Icons.cloud_done_rounded,
-                                              size: 18,
-                                              color: TubeVaultTheme.statusOkColor(context),
-                                            ),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Text(
+                                                item.displayTitle,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: text.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+                                              ),
+                                              Text(
+                                                '${item.artist.isNotEmpty ? '${item.artist} • ' : ''}'
+                                                '${Formatters.fileSize(item.sizeBytes)} • ${item.status.label}',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: text.bodySmall?.copyWith(color: color),
+                                              ),
+                                              if (item.status == UploadStatus.uploading ||
+                                                  item.status == UploadStatus.converting)
+                                                Padding(
+                                                  padding: const EdgeInsets.only(top: 3, right: 8),
+                                                  child: LinearProgressIndicator(
+                                                    minHeight: 3,
+                                                    value: item.status == UploadStatus.uploading &&
+                                                            item.progress > 0
+                                                        ? item.progress
+                                                        : null,
+                                                  ),
+                                                )
+                                              else if (item.errorMessage.isNotEmpty &&
+                                                  item.status != UploadStatus.succeeded)
+                                                Text(
+                                                  item.errorMessage,
+                                                  maxLines: 1,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: text.labelSmall?.copyWith(color: color),
+                                                ),
+                                            ],
                                           ),
                                         ),
-                                    ],
-                                  ),
-                                  if (item.status == UploadStatus.uploading ||
-                                      item.status == UploadStatus.converting) ...[
-                                    Padding(
-                                      padding: const EdgeInsets.fromLTRB(12, 2, 12, 4),
-                                      child: LinearProgressIndicator(
-                                        value: item.status == UploadStatus.uploading && item.progress > 0
-                                            ? item.progress
-                                            : null,
-                                      ),
+                                        if (item.inCloudLibrary)
+                                          Padding(
+                                            padding: const EdgeInsets.only(right: 8),
+                                            child: Tooltip(
+                                              message: 'Already in YouTube Music cloud library',
+                                              child: Icon(
+                                                Icons.cloud_done_rounded,
+                                                size: 18,
+                                                color: TubeVaultTheme.statusOkColor(context),
+                                              ),
+                                            ),
+                                          ),
+                                      ],
                                     ),
                                   ],
-                                  if (item.errorMessage.isNotEmpty &&
-                                      item.status != UploadStatus.succeeded) ...[
-                                    Padding(
-                                      padding: const EdgeInsets.fromLTRB(48, 0, 12, 4),
-                                      child: Text(
-                                        item.errorMessage,
-                                        maxLines: 2,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: text.labelSmall?.copyWith(color: color),
-                                      ),
-                                    ),
-                                  ],
-                                ],
+                                ),
                               ),
                             ),
                           );

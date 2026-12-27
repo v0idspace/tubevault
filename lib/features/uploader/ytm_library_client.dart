@@ -61,47 +61,65 @@ class YtmLibraryClient {
   /// Normalizes a song title/artist/filename for cross-device duplicate matching
   /// against YouTube Music's cloud uploaded library.
   static String normalizeKey(String value) {
-    final stripped = value
+    return value
         .toLowerCase()
         .replaceAll(RegExp(r'\.(mp3|m4a|flac|ogg|wma|wav|aiff|aif|aac|opus|amr)$'), '')
+        .replaceAll(RegExp(r'^\d{1,3}[\s._-]+'), '') // strip leading track numbers like "04. "
         .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
         .trim();
-    return stripped;
   }
 
-  /// Builds matching keys from a [CloudUploadedTrack] (title+artist AND title-only fallback).
-  static ({Set<String> titleArtist, Set<String> titles}) buildMatchIndex(
+  /// Splits YouTube Music's combined `"Artist • Album • 2020"` secondary column.
+  static ({String artist, String album}) splitSecondaryColumn(String rawCol1, String rawCol2) {
+    if (rawCol2.trim().isNotEmpty) {
+      return (artist: rawCol1.trim(), album: rawCol2.trim());
+    }
+    final parts = rawCol1.split('•').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+    if (parts.isEmpty) return (artist: '', album: '');
+    if (parts.length == 1) return (artist: parts.first, album: '');
+    return (artist: parts.first, album: parts.sublist(1).join(' • '));
+  }
+
+  /// Builds matching keys from a [CloudUploadedTrack].
+  static ({Map<String, Set<String>> artistsByTitle, Set<String> titles}) buildMatchIndex(
     List<CloudUploadedTrack> cloudTracks,
   ) {
-    final titleArtist = <String>{};
+    final artistsByTitle = <String, Set<String>>{};
     final titles = <String>{};
     for (final t in cloudTracks) {
       final nt = normalizeKey(t.title);
-      final na = normalizeKey(t.artist);
-      if (nt.isNotEmpty) {
-        titles.add(nt);
-        if (na.isNotEmpty) {
-          titleArtist.add('$nt|$na');
-        }
+      if (nt.isEmpty) continue;
+      titles.add(nt);
+      final parsed = splitSecondaryColumn(t.artist, t.album);
+      final na = normalizeKey(parsed.artist);
+      if (na.isNotEmpty) {
+        artistsByTitle.putIfAbsent(nt, () => <String>{}).add(na);
       }
     }
-    return (titleArtist: titleArtist, titles: titles);
+    return (artistsByTitle: artistsByTitle, titles: titles);
   }
 
   /// Returns `true` when [item] matches a track already present in the cloud index.
   static bool matchesCloudIndex(
     UploadItem item,
-    ({Set<String> titleArtist, Set<String> titles}) index,
+    ({Map<String, Set<String>> artistsByTitle, Set<String> titles}) index,
   ) {
     final candidateTitles = <String>{
       if (item.title.isNotEmpty) normalizeKey(item.title),
       normalizeKey(item.fileName),
+      // Also try raw lowercase without stripping leading digits (e.g. "1984.mp3")
+      item.title.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), ' ').trim(),
     }..remove('');
     final na = normalizeKey(item.artist);
 
     for (final nt in candidateTitles) {
-      if (na.isNotEmpty && index.titleArtist.contains('$nt|$na')) return true;
-      if (na.isEmpty && index.titles.contains(nt)) return true;
+      if (!index.titles.contains(nt)) continue;
+      final cloudArtists = index.artistsByTitle[nt];
+      if (cloudArtists == null || cloudArtists.isEmpty) return true;
+      if (na.isEmpty) return true;
+      for (final ca in cloudArtists) {
+        if (ca == na || ca.contains(na) || na.contains(ca)) return true;
+      }
     }
     return false;
   }
@@ -336,8 +354,9 @@ class YtmLibraryClient {
 
     final flexCols = _asList(data['flexColumns']);
     final title = _colText(flexCols, 0);
-    final artist = _colText(flexCols, 1);
-    final album = _colText(flexCols, 2);
+    final secondary = splitSecondaryColumn(_colText(flexCols, 1), _colText(flexCols, 2));
+    final artist = secondary.artist;
+    final album = secondary.album;
 
     final fixedCols = _asList(data['fixedColumns']);
     final duration = _nav(
