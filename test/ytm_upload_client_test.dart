@@ -1,0 +1,96 @@
+import 'dart:io';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:path/path.dart' as p;
+import 'package:tubevault/core/models/models.dart';
+import 'package:tubevault/features/uploader/ytm_upload_client.dart';
+
+void main() {
+  late Directory tempDir;
+
+  setUp(() async {
+    tempDir = await Directory.systemTemp.createTemp('tubevault_upload_test_');
+  });
+
+  tearDown(() async {
+    if (await tempDir.exists()) {
+      await tempDir.delete(recursive: true);
+    }
+  });
+
+  const testAuth = YtmBrowserAuth(
+    cookie: 'SID=1; __Secure-3PAPISID=test_sapisid_val',
+    authUser: '0',
+  );
+
+  test('rejects unsupported .wav format without making network requests', () async {
+    final wavFile = File(p.join(tempDir.path, 'Ep3_bgm.wav'));
+    await wavFile.writeAsBytes([1, 2, 3, 4]);
+
+    var called = false;
+    final client = YtmUploadClient(
+      client: MockClient((_) async {
+        called = true;
+        return http.Response('', 200);
+      }),
+    );
+
+    final res = await client.uploadSong(file: wavFile, auth: testAuth);
+    expect(res.status, UploadStatus.unsupported);
+    expect(called, isFalse);
+  });
+
+  test('executes 2-step resumable upload with SAPISIDHASH', () async {
+    final mp3File = File(p.join(tempDir.path, 'track.MP3'));
+    await mp3File.writeAsBytes(List.filled(128, 42));
+
+    var step = 0;
+    final client = YtmUploadClient(
+      client: MockClient((req) async {
+        step++;
+        expect(req.headers['authorization'], startsWith('SAPISIDHASH '));
+        expect(req.headers['cookie'], contains('__Secure-3PAPISID=test_sapisid_val'));
+        if (step == 1) {
+          expect(req.url.host, 'upload.youtube.com');
+          expect(req.headers['x-goog-upload-command'], 'start');
+          return http.Response(
+            '',
+            200,
+            headers: {'x-goog-upload-url': 'https://upload.youtube.com/session/abc'},
+          );
+        }
+        expect(req.url.toString(), 'https://upload.youtube.com/session/abc');
+        expect(req.headers['x-goog-upload-command'], 'upload, finalize');
+        expect(req.headers['x-goog-upload-offset'], '0');
+        return http.Response('OK', 200);
+      }),
+    );
+
+    final res = await client.uploadSong(file: mp3File, auth: testAuth);
+    expect(res.status, UploadStatus.succeeded);
+    expect(step, 2);
+  });
+
+  test('marks HTTP 409 as skippedDuplicate', () async {
+    final flacFile = File(p.join(tempDir.path, 'song.flac'));
+    await flacFile.writeAsBytes([1, 2, 3, 4]);
+
+    final client = YtmUploadClient(
+      client: MockClient((_) async => http.Response('Conflict', 409)),
+    );
+    final res = await client.uploadSong(file: flacFile, auth: testAuth);
+    expect(res.status, UploadStatus.skippedDuplicate);
+  });
+
+  test('aborts with pausedAuth on HTTP 401', () async {
+    final m4aFile = File(p.join(tempDir.path, 'song.m4a'));
+    await m4aFile.writeAsBytes([1, 2, 3, 4]);
+
+    final client = YtmUploadClient(
+      client: MockClient((_) async => http.Response('Unauthorized', 401)),
+    );
+    final res = await client.uploadSong(file: m4aFile, auth: testAuth);
+    expect(res.status, UploadStatus.pausedAuth);
+  });
+}
