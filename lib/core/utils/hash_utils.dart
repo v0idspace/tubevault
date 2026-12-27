@@ -7,20 +7,54 @@ import 'package:crypto/crypto.dart';
 class HashUtils {
   HashUtils._();
 
+  /// Extracts a single cookie value by exact name (case-sensitive).
+  static String? extractCookieValue(String rawCookie, String name) {
+    for (final entry in rawCookie.replaceAll('"', '').split(';')) {
+      final idx = entry.indexOf('=');
+      if (idx <= 0) continue;
+      final key = entry.substring(0, idx).trim();
+      if (key == name) {
+        final value = entry.substring(idx + 1).trim();
+        return value.isEmpty ? null : value;
+      }
+    }
+    return null;
+  }
+
   /// Computes Google's cookie `Authorization: SAPISIDHASH ...` header.
-  /// Matches `ytmusicapi.helpers.get_authorization()`.
+  /// Matches `ytmusicapi.helpers.get_authorization()`, and when [rawCookie] is
+  /// supplied with [include1P3P], signs `SAPISIDHASH`, `SAPISID1PHASH`, and
+  /// `SAPISID3PHASH` using their own respective cookies (`SAPISID`,
+  /// `__Secure-1PAPISID`, `__Secure-3PAPISID`).
   static String buildSapisidHash({
     required String sapisid,
     String origin = 'https://music.youtube.com',
     int? timestampSeconds,
     bool include1P3P = false,
+    String? rawCookie,
   }) {
     final ts = timestampSeconds ?? (DateTime.now().millisecondsSinceEpoch ~/ 1000);
-    final digest = sha1.convert(utf8.encode('$ts $sapisid $origin')).toString();
-    if (!include1P3P) return 'SAPISIDHASH ${ts}_$digest';
-    return 'SAPISIDHASH ${ts}_$digest '
-        'SAPISID1PHASH ${ts}_$digest '
-        'SAPISID3PHASH ${ts}_$digest';
+    String sign(String value) => sha1.convert(utf8.encode('$ts $value $origin')).toString();
+
+    if (!include1P3P) return 'SAPISIDHASH ${ts}_${sign(sapisid)}';
+
+    final parts = <String>[];
+    final std = (rawCookie != null ? extractCookieValue(rawCookie, 'SAPISID') : null) ?? sapisid;
+    final oneP = rawCookie != null ? extractCookieValue(rawCookie, '__Secure-1PAPISID') : null;
+    final threeP = rawCookie != null ? extractCookieValue(rawCookie, '__Secure-3PAPISID') : null;
+
+    parts.add('SAPISIDHASH ${ts}_${sign(std)}');
+    if (oneP != null) {
+      parts.add('SAPISID1PHASH ${ts}_${sign(oneP)}');
+    } else if (rawCookie == null) {
+      parts.add('SAPISID1PHASH ${ts}_${sign(sapisid)}');
+    }
+    if (threeP != null) {
+      parts.add('SAPISID3PHASH ${ts}_${sign(threeP)}');
+    } else if (rawCookie == null) {
+      parts.add('SAPISID3PHASH ${ts}_${sign(sapisid)}');
+    }
+    return parts.join(' ');
   }
 
   /// Builds origin-matched auth headers shared by YT Music, YouTube InnerTube, and Drive clients.
@@ -40,6 +74,7 @@ class HashUtils {
         sapisid: sapisid,
         origin: origin,
         include1P3P: include1P3P,
+        rawCookie: cookie,
       ),
       'cookie': cookie,
       'origin': origin,

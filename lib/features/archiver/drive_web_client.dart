@@ -30,37 +30,93 @@ class DriveWebClient {
   static const _streamTimeout = Duration(minutes: 10);
   static const _folderMime = 'application/vnd.google-apps.folder';
 
-  String _apiKey = '';
+  static const _desktopScrapeUa =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-  /// Scrapes Drive Web's current dynamic API key from `https://drive.google.com/drive/my-drive`.
+  String _apiKey = '';
+  List<String> _apiKeyCandidates = const [];
+  int _apiKeyIndex = 0;
+  String _lastConfigDiag = '';
+
+  /// Scrapes Drive Web's dynamic API keys from `https://drive.google.com/drive/my-drive`
+  /// using a Desktop UA (mobile UAs receive a stripped shell without Drive FE keys),
+  /// keeping all unique candidates in case multiple Google keys appear in HTML.
   Future<bool> refreshConfig(GoogleBrowserSession session) async {
     if (!session.hasDrive) return false;
-    try {
-      final resp = await _client
-          .get(
-            Uri.parse('$_origin/drive/u/${session.driveAuthUser}/my-drive'),
-            headers: {
-              'user-agent': session.userAgent,
-              'cookie': session.driveCookie,
-              'accept-language': 'en-US,en;q=0.9',
-            },
-          )
-          .timeout(_timeout);
-      if (resp.statusCode != 200) return false;
-      final body = resp.body;
-      if (body.contains('accounts.google.com/ServiceLogin') || body.contains('/challenge/')) {
-        return false;
+    final urls = [
+      '$_origin/drive/u/${session.driveAuthUser}/my-drive',
+      '$_origin/drive/u/${session.driveAuthUser}/home',
+      '$_origin/drive/my-drive',
+    ];
+    final diagParts = <String>[];
+
+    for (final rawUrl in urls) {
+      try {
+        final resp = await _client
+            .get(
+              Uri.parse(rawUrl),
+              headers: {
+                'user-agent': _desktopScrapeUa,
+                'cookie': session.driveCookie,
+                'accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+                'accept-language': 'en-US,en;q=0.9',
+              },
+            )
+            .timeout(_timeout);
+        final body = resp.body;
+        final finalHost = resp.request?.url.host ?? '';
+        final found = _extractApiKeysFromHtml(body);
+        if (resp.statusCode == 200 && found.isNotEmpty) {
+          _apiKeyCandidates = found;
+          _apiKeyIndex = 0;
+          _apiKey = found.first;
+          _lastConfigDiag = 'ok (${found.length} key(s), host=$finalHost)';
+          return true;
+        }
+        final isLogin = finalHost.contains('accounts.google.com') ||
+            body.contains('<title>Google Drive: Sign-in</title>') ||
+            body.contains('name="identifier"');
+        diagParts.add(
+          '${Uri.parse(rawUrl).path}: HTTP ${resp.statusCode} host=$finalHost len=${body.length} keys=${found.length}${isLogin ? ' (login)' : ''}',
+        );
+      } catch (e) {
+        diagParts.add('${Uri.parse(rawUrl).path}: err=$e');
       }
-      // Look for Drive's public web API key (`AIzaSy...`, 39 chars) embedded in drive_fe config.
-      final match = RegExp(r'"(AIzaSy[0-9A-Za-z_\-]{33})"').firstMatch(body);
-      if (match != null && match.group(1)!.isNotEmpty) {
-        _apiKey = match.group(1)!;
-        return true;
-      }
-      return false;
-    } catch (_) {
-      return false;
     }
+    _lastConfigDiag = diagParts.join('; ');
+    return false;
+  }
+
+  static List<String> _extractApiKeysFromHtml(String body) {
+    final seen = <String>{};
+    final preferred = <String>[];
+    final others = <String>[];
+    for (final match in RegExp(r'AIzaSy[0-9A-Za-z_\-]{33}').allMatches(body)) {
+      final key = match.group(0)!;
+      if (!seen.add(key)) continue;
+      final start = (match.start - 160).clamp(0, body.length);
+      final end = (match.end + 160).clamp(0, body.length);
+      final ctx = body.substring(start, end).toLowerCase();
+      if (ctx.contains('v2internal') ||
+          ctx.contains('clients6') ||
+          ctx.contains('drive.googleapis') ||
+          ctx.contains('developerkey') ||
+          ctx.contains('drive_fe')) {
+        preferred.add(key);
+      } else {
+        others.add(key);
+      }
+    }
+    return [...preferred, ...others];
+  }
+
+  bool _advanceCandidateKey() {
+    if (_apiKeyIndex + 1 < _apiKeyCandidates.length) {
+      _apiKeyIndex++;
+      _apiKey = _apiKeyCandidates[_apiKeyIndex];
+      return true;
+    }
+    return false;
   }
 
   Future<bool> probeSession(GoogleBrowserSession session) async {
@@ -186,11 +242,13 @@ class DriveWebClient {
             : await _client.post(startUri, headers: startHeaders, body: metadata).timeout(_timeout);
 
         if (startResp.statusCode == 400 || startResp.statusCode == 403) {
-          if (attempt == 1 && await refreshConfig(session)) continue;
+          if (attempt == 1 && (await refreshConfig(session) || _advanceCandidateKey())) continue;
+          if (_advanceCandidateKey()) continue;
         }
         if (startResp.statusCode == 401 || startResp.statusCode == 403) {
           throw StateError(
-            'Google Drive browser session expired or denied (${startResp.statusCode}). Re-login in Accounts.',
+            'Google Drive session expired or blocked (${startResp.statusCode}): '
+            '${_summarizeErrorBody(startResp.body)}. Re-login in Accounts.',
           );
         }
         if (_isRetryable(startResp.statusCode) && attempt < maxRetries) {
@@ -325,11 +383,34 @@ class DriveWebClient {
     Future<http.Response> Function() send,
   ) async {
     var triedRefresh = false;
+    var keyTries = 0;
     for (var attempt = 1; attempt <= maxRetries; attempt++) {
       final resp = await send();
-      if (!triedRefresh && (resp.statusCode == 400 || resp.statusCode == 403)) {
-        triedRefresh = true;
-        if (await refreshConfig(session)) continue;
+      if (resp.statusCode == 400 || resp.statusCode == 403) {
+        final summary = _summarizeErrorBody(resp.body).toLowerCase();
+        final looksLikeWrongKey = summary.contains('accessnotconfigured') ||
+            summary.contains('api_key') ||
+            summary.contains('api key') ||
+            summary.contains('unregistered callers') ||
+            summary.contains('has not been used in project') ||
+            summary.contains('service_disabled');
+        if (looksLikeWrongKey && keyTries < _apiKeyCandidates.length - 1 && _advanceCandidateKey()) {
+          keyTries++;
+          attempt--;
+          continue;
+        }
+        if (!triedRefresh) {
+          triedRefresh = true;
+          if (await refreshConfig(session)) {
+            keyTries = 0;
+            continue;
+          }
+        }
+        if (keyTries < _apiKeyCandidates.length - 1 && _advanceCandidateKey()) {
+          keyTries++;
+          attempt--;
+          continue;
+        }
       }
       if (_isRetryable(resp.statusCode) && attempt < maxRetries) {
         await Future<void>.delayed(_retryDelay(resp.headers, attempt));
@@ -340,15 +421,44 @@ class DriveWebClient {
     throw StateError('Drive request exceeded max retries.');
   }
 
+  static String _summarizeErrorBody(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return 'empty response';
+    if (trimmed.startsWith('<')) return 'HTML challenge/login page';
+    try {
+      final decoded = jsonDecode(trimmed);
+      if (decoded is Map && decoded['error'] is Map) {
+        final err = decoded['error'] as Map;
+        final msg = (err['message'] ?? '').toString();
+        final status = (err['status'] ?? '').toString();
+        final errors = err['errors'];
+        final reason = (errors is List && errors.isNotEmpty && errors.first is Map)
+            ? ((errors.first as Map)['reason'] ?? '').toString()
+            : '';
+        final parts = [
+          if (reason.isNotEmpty) reason,
+          if (status.isNotEmpty && status != reason) status,
+          if (msg.isNotEmpty) msg,
+        ];
+        if (parts.isNotEmpty) return parts.join(' — ');
+      }
+    } catch (_) {}
+    final singleLine = trimmed.replaceAll(RegExp(r'\s+'), ' ');
+    return singleLine.length > 180 ? '${singleLine.substring(0, 180)}...' : singleLine;
+  }
+
   void _throwIfBad(http.Response resp, String label) {
     if (resp.statusCode == 401 || resp.statusCode == 403) {
+      final keyInfo = _apiKey.isEmpty
+          ? ' [no API key scraped: $_lastConfigDiag]'
+          : ' [key ${_apiKeyIndex + 1}/${_apiKeyCandidates.length}]';
       throw StateError(
-        '$label failed (${resp.statusCode}): Google Drive session expired or blocked. '
-        'Re-login in Accounts or use local Downloads/TubeVault archive.',
+        '$label failed (${resp.statusCode}): ${_summarizeErrorBody(resp.body)}$keyInfo. '
+        'Local Downloads/TubeVault archive is safe.',
       );
     }
     if (resp.statusCode >= 300) {
-      throw StateError('$label failed (${resp.statusCode}): ${resp.body}');
+      throw StateError('$label failed (${resp.statusCode}): ${_summarizeErrorBody(resp.body)}');
     }
   }
 

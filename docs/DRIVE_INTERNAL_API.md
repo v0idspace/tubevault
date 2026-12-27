@@ -1,7 +1,11 @@
 # Google Drive Internal Web API (`v2internal`)
 
-> **Verification Status — Pending Live Capture:**
-> During v2.0 development, the headless browser spike was redirected from `https://drive.google.com` to `https://accounts.google.com` (protected login host), so `DriveWebClient` (`lib/features/archiver/drive_web_client.dart`) is implemented against the documented community shape of Drive Web's `v2internal` REST endpoints and **covered by mocked unit tests only** (`test/drive_web_client_test.dart`). Confirm live traffic against an active signed-in session (via in-app test on Xiaomi 12 or Chrome DevTools HAR capture) and update any header/parameter diffs below.
+> **Verification Status — Live Capture Needed (2026-12-28 finding):**
+> On Xiaomi 12, TubeVault's one-login captured all three cookie jars (`Playlists` ✅, `YT Music` ✅, `Drive` ✅) and built `Download/TubeVault/tubevault-archive.tvault.zip` (`39.5 MB`).
+> During live `Sync Drive Now` testing:
+> 1. Fixed `HashUtils.buildSapisidHash()` so `SAPISIDHASH`, `SAPISID1PHASH`, and `SAPISID3PHASH` each sign with their own cookie (`SAPISID`, `__Secure-1PAPISID`, `__Secure-3PAPISID`).
+> 2. Fixed `DriveWebClient.refreshConfig()` to use a Desktop UA and avoid false-positive login detection on signed-in `my-drive` HTML (which contains `"accounts.google.com/ServiceLogin"` in the account-switcher menu).
+> 3. **Remaining blocker:** All **8** `AIzaSy...` keys embedded directly in `my-drive` initial HTML returned `403 accessNotConfigured` on `clients6.google.com/drive/v2internal/files` (those 8 belong to companion widgets, not Drive API). Modern Drive Web either loads its `v2internal` key dynamically from a JS bundle or routes calls through `drivefrontend-pa.clients6.google.com` (`/v1/items:*`). Capture one live request from Chrome DevTools on `drive.google.com` to confirm the exact host + key + headers.
 
 ## Why Web Backend (`v2internal`) Instead of Drive App API or OAuth?
 - **Official Drive REST API v3** requires Google Cloud OAuth consent verification (or 100-test-user cap + 7-day token expiry).

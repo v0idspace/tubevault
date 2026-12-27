@@ -17,9 +17,10 @@ void main() {
       expect(header.split('_')[1].length, 40); // SHA-1 hex digest
     });
 
-    test('builds combined SAPISIDHASH/1P/3P and origin-matched headers', () {
+    test('builds combined SAPISIDHASH/1P/3P using each distinct cookie value', () {
       final headers = HashUtils.buildGoogleAuthHeaders(
-        cookie: 'SID=1; __Secure-3PAPISID=drv_tok',
+        cookie:
+            'SAPISID=std_tok; __Secure-1PAPISID=onep_tok; __Secure-3PAPISID=threep_tok',
         origin: 'https://drive.google.com',
         userAgent: 'TestUA/1.0',
         authUser: '2',
@@ -27,9 +28,12 @@ void main() {
         include1P3P: true,
         jsonContentType: true,
       );
-      expect(headers['authorization'], contains('SAPISIDHASH '));
-      expect(headers['authorization'], contains('SAPISID1PHASH '));
-      expect(headers['authorization'], contains('SAPISID3PHASH '));
+      final auth = headers['authorization']!;
+      expect(auth, contains('SAPISIDHASH '));
+      expect(auth, contains('SAPISID1PHASH '));
+      expect(auth, contains('SAPISID3PHASH '));
+      final matches = RegExp(r'_([0-9a-f]{40})').allMatches(auth).map((m) => m.group(1)).toSet();
+      expect(matches.length, 3); // all 3 digests MUST differ!
       expect(headers['origin'], 'https://drive.google.com');
       expect(headers['referer'], 'https://drive.google.com/');
       expect(headers['x-goog-authuser'], '2');

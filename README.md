@@ -40,6 +40,17 @@ There is no official Android or Windows app for bulk-uploading personal music fi
 
 ---
 
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/playlists.png" alt="Playlists archive" width="23%" />
+  <img src="docs/screenshots/downed.png" alt="Downed videos detector" width="23%" />
+  <img src="docs/screenshots/upload.png" alt="YouTube Music uploader" width="23%" />
+  <img src="docs/screenshots/library.png" alt="Cloud uploads library" width="23%" />
+</p>
+
+---
+
 ## How It Works
 
 1. **Sign in once** (Android uses a built-in login screen; Windows uses pasted browser headers or `browser.json` — zero WebView overhead during daily use).

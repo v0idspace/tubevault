@@ -22,7 +22,8 @@ void main() {
 
   const session = GoogleBrowserSession(
     musicCookie: 'SID=m; __Secure-3PAPISID=tok',
-    driveCookie: 'SID=d; __Secure-3PAPISID=drive_tok',
+    driveCookie:
+        'SID=d; SAPISID=drv_std; __Secure-1PAPISID=drv_1p; __Secure-3PAPISID=drv_3p',
     driveAuthUser: '1',
   );
 
