@@ -22,7 +22,7 @@ class TubeVaultApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: TubeVaultTheme.light(),
       darkTheme: TubeVaultTheme.dark(),
-      themeMode: ThemeMode.dark,
+      themeMode: ThemeMode.system,
       home: const _HomeShell(),
     );
   }

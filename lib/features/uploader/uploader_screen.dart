@@ -5,6 +5,7 @@ import '../../app/providers.dart';
 import '../../app/theme.dart';
 import '../../core/models/models.dart';
 import '../../core/utils/formatters.dart';
+import 'audio_converter.dart';
 import 'ytm_upload_client.dart';
 
 class UploaderScreen extends ConsumerWidget {
@@ -13,10 +14,14 @@ class UploaderScreen extends ConsumerWidget {
   final VoidCallback onOpenAccounts;
 
   Future<void> _pickFiles(WidgetRef ref) async {
+    final allowed = <String>{
+      ...YtmUploadClient.supportedExtensions,
+      ...AudioConverterService.convertibleExtensions,
+    }.toList();
     final files = await FilePicker.pickFiles(
       dialogTitle: 'Select audio files for YouTube Music',
       type: FileType.custom,
-      allowedExtensions: YtmUploadClient.supportedExtensions.toList(),
+      allowedExtensions: allowed,
     );
     final paths = files.map((f) => f.path).whereType<String>().toList();
     if (paths.isNotEmpty) {
@@ -116,6 +121,14 @@ class UploaderScreen extends ConsumerWidget {
                     icon: const Icon(Icons.stop_circle_outlined),
                     label: const Text('Stop After Current'),
                   ),
+                FilterChip(
+                  avatar: const Icon(Icons.transform_rounded, size: 16),
+                  label: const Text('Auto-convert → 320k M4A'),
+                  selected: queue.autoConvertToM4a,
+                  onSelected: queue.isRunning
+                      ? null
+                      : (v) => ref.read(uploadQueueProvider.notifier).setAutoConvert(v),
+                ),
               ],
             ),
           ),
@@ -143,8 +156,8 @@ class UploaderScreen extends ConsumerWidget {
                           Text('Upload local songs to music.youtube.com', style: text.titleMedium),
                           const SizedBox(height: 8),
                           Text(
-                            'Supported: MP3, M4A, FLAC, OGG, WMA (up to 300 MB each).\n'
-                            'WAV files are not accepted by YouTube Music.\n'
+                            'Supported directly: MP3, M4A, FLAC, OGG, WMA (up to 300 MB).\n'
+                            'WAV, AIFF, AAC, OPUS, AMR auto-convert to 320 kbps M4A.\n'
                             'Duplicates are skipped automatically via SHA-256.',
                             textAlign: TextAlign.center,
                             style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
@@ -166,6 +179,7 @@ class UploaderScreen extends ConsumerWidget {
                         UploadStatus.pausedAuth ||
                         UploadStatus.unsupported =>
                           TubeVaultTheme.downRed,
+                        UploadStatus.converting => TubeVaultTheme.warnAmber,
                         UploadStatus.uploading => scheme.primary,
                         UploadStatus.queued => scheme.onSurfaceVariant,
                       };
@@ -176,6 +190,7 @@ class UploaderScreen extends ConsumerWidget {
                         UploadStatus.pausedAuth ||
                         UploadStatus.unsupported =>
                           Icons.error_outline_rounded,
+                        UploadStatus.converting => Icons.transform_rounded,
                         UploadStatus.uploading => Icons.cloud_upload_rounded,
                         UploadStatus.queued => Icons.schedule_rounded,
                       };
@@ -212,9 +227,14 @@ class UploaderScreen extends ConsumerWidget {
                                   ),
                                 ],
                               ),
-                              if (item.status == UploadStatus.uploading) ...[
+                              if (item.status == UploadStatus.uploading ||
+                                  item.status == UploadStatus.converting) ...[
                                 const SizedBox(height: 8),
-                                LinearProgressIndicator(value: item.progress > 0 ? item.progress : null),
+                                LinearProgressIndicator(
+                                  value: item.status == UploadStatus.uploading && item.progress > 0
+                                      ? item.progress
+                                      : null,
+                                ),
                               ],
                               if (item.errorMessage.isNotEmpty &&
                                   item.status != UploadStatus.succeeded) ...[

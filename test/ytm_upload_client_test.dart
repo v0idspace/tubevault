@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:path/path.dart' as p;
 import 'package:tubevault/core/models/models.dart';
+import 'package:tubevault/features/uploader/audio_converter.dart';
 import 'package:tubevault/features/uploader/ytm_upload_client.dart';
 
 void main() {
@@ -92,5 +93,14 @@ void main() {
     );
     final res = await client.uploadSong(file: m4aFile, auth: testAuth);
     expect(res.status, UploadStatus.pausedAuth);
+  });
+
+  test('identifies convertible formats for auto-conversion to 320k M4A', () {
+    expect(AudioConverterService.isConvertibleFile('Ep3_bgm.wav'), isTrue);
+    expect(AudioConverterService.isConvertibleFile('TRACK.WAV'), isTrue);
+    expect(AudioConverterService.isConvertibleFile('clip.aiff'), isTrue);
+    expect(AudioConverterService.isConvertibleFile('voice.opus'), isTrue);
+    expect(AudioConverterService.isConvertibleFile('song.mp3'), isFalse);
+    expect(AudioConverterService.isConvertibleFile('song.m4a'), isFalse);
   });
 }

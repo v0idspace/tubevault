@@ -366,6 +366,7 @@ class SyncSummary {
 
 enum UploadStatus {
   queued,
+  converting,
   uploading,
   succeeded,
   skippedDuplicate,
@@ -375,6 +376,7 @@ enum UploadStatus {
 
   String get label => switch (this) {
         UploadStatus.queued => 'Queued',
+        UploadStatus.converting => 'Converting → 320k M4A',
         UploadStatus.uploading => 'Uploading',
         UploadStatus.succeeded => 'Uploaded',
         UploadStatus.skippedDuplicate => 'Duplicate (Skipped)',

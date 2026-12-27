@@ -13,6 +13,7 @@ import '../features/archiver/sync_engine.dart';
 import '../features/archiver/thumbnail_processor.dart';
 import '../features/archiver/youtube_api_client.dart';
 import '../features/auth/google_oauth_service.dart';
+import '../features/uploader/audio_converter.dart';
 import '../features/uploader/ytm_library_client.dart';
 import '../features/uploader/ytm_upload_client.dart';
 
@@ -25,6 +26,7 @@ final firestoreClientProvider = Provider<FirestoreRestClient>((ref) => Firestore
 final thumbnailProcessorProvider = Provider<ThumbnailProcessor>((ref) => ThumbnailProcessor());
 final ytmUploadClientProvider = Provider<YtmUploadClient>((ref) => YtmUploadClient());
 final ytmLibraryClientProvider = Provider<YtmLibraryClient>((ref) => YtmLibraryClient());
+final audioConverterProvider = Provider<AudioConverterService>((ref) => AudioConverterService());
 
 final googleOAuthProvider = Provider<GoogleOAuthService>(
   (ref) => GoogleOAuthService(store: ref.watch(secureStoreProvider)),
@@ -232,11 +234,13 @@ class UploadQueueState {
   const UploadQueueState({
     this.items = const [],
     this.isRunning = false,
+    this.autoConvertToM4a = true,
     this.statusMessage = '',
   });
 
   final List<UploadItem> items;
   final bool isRunning;
+  final bool autoConvertToM4a;
   final String statusMessage;
 
   int get succeededCount => items.where((e) => e.status == UploadStatus.succeeded).length;
@@ -250,6 +254,35 @@ class UploadQueueController extends Notifier<UploadQueueState> {
   @override
   UploadQueueState build() => const UploadQueueState();
 
+  void setAutoConvert(bool enabled) {
+    state = UploadQueueState(
+      items: state.items
+          .map((item) {
+            if (item.status == UploadStatus.unsupported &&
+                enabled &&
+                AudioConverterService.isConvertibleFile(item.path)) {
+              return item.copyWith(
+                status: UploadStatus.queued,
+                errorMessage: 'Will auto-convert to 320 kbps M4A before upload.',
+              );
+            }
+            if (item.status == UploadStatus.queued &&
+                !enabled &&
+                !YtmUploadClient.isSupportedFile(item.path)) {
+              return item.copyWith(
+                status: UploadStatus.unsupported,
+                errorMessage: 'Enable Auto-convert to upload this format.',
+              );
+            }
+            return item;
+          })
+          .toList(),
+      isRunning: state.isRunning,
+      autoConvertToM4a: enabled,
+      statusMessage: state.statusMessage,
+    );
+  }
+
   Future<void> addPaths(List<String> paths) async {
     final existing = state.items.map((e) => e.path).toSet();
     final added = <UploadItem>[];
@@ -260,7 +293,8 @@ class UploadQueueController extends Notifier<UploadQueueState> {
         final dir = Directory(rawPath);
         await for (final entity in dir.list(recursive: true, followLinks: false)) {
           if (entity is File && !existing.contains(entity.path)) {
-            if (YtmUploadClient.isSupportedFile(entity.path)) {
+            if (YtmUploadClient.isSupportedFile(entity.path) ||
+                AudioConverterService.isConvertibleFile(entity.path)) {
               existing.add(entity.path);
               added.add(await _inspectFile(entity));
             }
@@ -276,6 +310,7 @@ class UploadQueueController extends Notifier<UploadQueueState> {
       state = UploadQueueState(
         items: [...state.items, ...added],
         isRunning: state.isRunning,
+        autoConvertToM4a: state.autoConvertToM4a,
         statusMessage: 'Added ${added.length} file(s) to queue.',
       );
     }
@@ -287,9 +322,11 @@ class UploadQueueController extends Notifier<UploadQueueState> {
     var title = '';
     var artist = '';
     var album = '';
-    final supported = YtmUploadClient.isSupportedFile(file.path);
+    final directlySupported = YtmUploadClient.isSupportedFile(file.path);
+    final convertible = AudioConverterService.isConvertibleFile(file.path);
+    final willConvert = !directlySupported && convertible && state.autoConvertToM4a;
 
-    if (supported) {
+    if (directlySupported || convertible) {
       try {
         final meta = readMetadata(file, getImage: false);
         title = meta.title ?? '';
@@ -307,10 +344,12 @@ class UploadQueueController extends Notifier<UploadQueueState> {
       title: title,
       artist: artist,
       album: album,
-      status: supported ? UploadStatus.queued : UploadStatus.unsupported,
-      errorMessage: supported
+      status: (directlySupported || willConvert) ? UploadStatus.queued : UploadStatus.unsupported,
+      errorMessage: directlySupported
           ? ''
-          : 'Unsupported format. Supported: ${YtmUploadClient.supportedExtensions.join(', ')}.',
+          : willConvert
+              ? 'Will auto-convert to 320 kbps M4A before upload.'
+              : 'Unsupported format. Supported: ${YtmUploadClient.supportedExtensions.join(', ')}.',
     );
   }
 
@@ -319,17 +358,19 @@ class UploadQueueController extends Notifier<UploadQueueState> {
       items: state.items
           .where((i) =>
               i.status == UploadStatus.queued ||
+              i.status == UploadStatus.converting ||
               i.status == UploadStatus.uploading ||
               i.status == UploadStatus.failed ||
               i.status == UploadStatus.pausedAuth)
           .toList(),
       isRunning: state.isRunning,
+      autoConvertToM4a: state.autoConvertToM4a,
     );
   }
 
   void clearAll() {
     if (state.isRunning) return;
-    state = const UploadQueueState();
+    state = UploadQueueState(autoConvertToM4a: state.autoConvertToM4a);
   }
 
   void stopAfterCurrent() {
@@ -343,19 +384,23 @@ class UploadQueueController extends Notifier<UploadQueueState> {
       state = UploadQueueState(
         items: state.items,
         isRunning: false,
+        autoConvertToM4a: state.autoConvertToM4a,
         statusMessage: 'Connect your YouTube Music browser session in Accounts first.',
       );
       return;
     }
 
     _cancelRequested = false;
+    final autoConvert = state.autoConvertToM4a;
     state = UploadQueueState(
       items: state.items,
       isRunning: true,
+      autoConvertToM4a: autoConvert,
       statusMessage: 'Starting upload queue...',
     );
 
     final uploader = ref.read(ytmUploadClientProvider);
+    final converter = ref.read(audioConverterProvider);
     final localDb = ref.read(localDbProvider);
     final list = [...state.items];
 
@@ -368,15 +413,19 @@ class UploadQueueController extends Notifier<UploadQueueState> {
         continue;
       }
 
-      final file = File(item.path);
-      if (!await file.exists()) {
+      final sourceFile = File(item.path);
+      if (!await sourceFile.exists()) {
         list[i] = item.copyWith(status: UploadStatus.failed, errorMessage: 'File missing.');
-        state = UploadQueueState(items: [...list], isRunning: true);
+        state = UploadQueueState(
+          items: [...list],
+          isRunning: true,
+          autoConvertToM4a: autoConvert,
+        );
         continue;
       }
 
-      // Local SHA-256 deduplication (streaming, low RAM)
-      final sha = item.sha256.isNotEmpty ? item.sha256 : await HashUtils.sha256File(file);
+      // Local SHA-256 deduplication on ORIGINAL file so re-scans skip conversion too!
+      final sha = item.sha256.isNotEmpty ? item.sha256 : await HashUtils.sha256File(sourceFile);
       if (await localDb.isHashUploaded(sha)) {
         list[i] = item.copyWith(
           sha256: sha,
@@ -387,58 +436,118 @@ class UploadQueueController extends Notifier<UploadQueueState> {
         state = UploadQueueState(
           items: [...list],
           isRunning: true,
+          autoConvertToM4a: autoConvert,
           statusMessage: 'Skipped duplicate: ${item.displayTitle}',
         );
         continue;
       }
 
-      list[i] = item.copyWith(sha256: sha, status: UploadStatus.uploading, progress: 0.0);
-      state = UploadQueueState(
-        items: [...list],
-        isRunning: true,
-        statusMessage: 'Uploading ${item.displayTitle}...',
-      );
+      File uploadFile = sourceFile;
+      File? tempConverted;
 
-      final result = await uploader.uploadSong(
-        file: file,
-        auth: auth,
-        onProgress: (progress) {
-          list[i] = list[i].copyWith(progress: progress);
+      try {
+        if (!YtmUploadClient.isSupportedFile(sourceFile.path)) {
+          if (!autoConvert || !AudioConverterService.isConvertibleFile(sourceFile.path)) {
+            list[i] = item.copyWith(
+              status: UploadStatus.unsupported,
+              errorMessage: 'Unsupported format and auto-convert is disabled.',
+            );
+            state = UploadQueueState(
+              items: [...list],
+              isRunning: true,
+              autoConvertToM4a: autoConvert,
+            );
+            continue;
+          }
+
+          list[i] = item.copyWith(
+            sha256: sha,
+            status: UploadStatus.converting,
+            progress: 0.0,
+            errorMessage: 'Transcoding to 320 kbps M4A...',
+          );
           state = UploadQueueState(
             items: [...list],
             isRunning: true,
-            statusMessage: 'Uploading ${item.displayTitle} (${(progress * 100).round()}%)',
+            autoConvertToM4a: autoConvert,
+            statusMessage: 'Converting ${item.displayTitle} → 320 kbps M4A...',
           );
-        },
-      );
 
-      list[i] = list[i].copyWith(
-        status: result.status,
-        progress: result.status == UploadStatus.succeeded ? 1.0 : list[i].progress,
-        errorMessage: result.message,
-      );
+          tempConverted = await converter.convertToM4a(inputFile: sourceFile);
+          uploadFile = tempConverted;
+        }
 
-      if (result.status == UploadStatus.succeeded ||
-          result.status == UploadStatus.skippedDuplicate) {
-        await localDb.recordUpload(
+        list[i] = item.copyWith(
           sha256: sha,
-          fileName: item.fileName,
-          filePath: item.path,
-          sizeBytes: item.sizeBytes,
-          status: result.status.name,
+          status: UploadStatus.uploading,
+          progress: 0.0,
+          errorMessage: tempConverted != null ? 'Uploading converted 320k M4A...' : '',
         );
-      }
-
-      if (result.status == UploadStatus.pausedAuth) {
         state = UploadQueueState(
           items: [...list],
-          isRunning: false,
-          statusMessage: 'Upload paused: browser session expired. Update it in Accounts.',
+          isRunning: true,
+          autoConvertToM4a: autoConvert,
+          statusMessage: 'Uploading ${item.displayTitle}...',
         );
-        return;
+
+        final result = await uploader.uploadSong(
+          file: uploadFile,
+          auth: auth,
+          onProgress: (progress) {
+            list[i] = list[i].copyWith(progress: progress);
+            state = UploadQueueState(
+              items: [...list],
+              isRunning: true,
+              autoConvertToM4a: autoConvert,
+              statusMessage: 'Uploading ${item.displayTitle} (${(progress * 100).round()}%)',
+            );
+          },
+        );
+
+        list[i] = list[i].copyWith(
+          status: result.status,
+          progress: result.status == UploadStatus.succeeded ? 1.0 : list[i].progress,
+          errorMessage: result.message,
+        );
+
+        if (result.status == UploadStatus.succeeded ||
+            result.status == UploadStatus.skippedDuplicate) {
+          await localDb.recordUpload(
+            sha256: sha,
+            fileName: item.fileName,
+            filePath: item.path,
+            sizeBytes: item.sizeBytes,
+            status: result.status.name,
+          );
+        }
+
+        if (result.status == UploadStatus.pausedAuth) {
+          state = UploadQueueState(
+            items: [...list],
+            isRunning: false,
+            autoConvertToM4a: autoConvert,
+            statusMessage: 'Upload paused: browser session expired. Update it in Accounts.',
+          );
+          return;
+        }
+      } catch (e) {
+        list[i] = list[i].copyWith(
+          status: UploadStatus.failed,
+          errorMessage: 'Conversion/upload error: $e',
+        );
+      } finally {
+        if (tempConverted != null && await tempConverted.exists()) {
+          try {
+            await tempConverted.delete();
+          } catch (_) {}
+        }
       }
 
-      state = UploadQueueState(items: [...list], isRunning: true);
+      state = UploadQueueState(
+        items: [...list],
+        isRunning: true,
+        autoConvertToM4a: autoConvert,
+      );
     }
 
     final ok = list.where((e) => e.status == UploadStatus.succeeded).length;
@@ -447,6 +556,7 @@ class UploadQueueController extends Notifier<UploadQueueState> {
     state = UploadQueueState(
       items: [...list],
       isRunning: false,
+      autoConvertToM4a: autoConvert,
       statusMessage: _cancelRequested
           ? 'Stopped. Uploaded $ok, duplicates $dup, failed $fail.'
           : 'Finished! Uploaded $ok, duplicates $dup, failed $fail.',
