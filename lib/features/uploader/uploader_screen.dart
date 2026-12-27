@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -30,20 +31,40 @@ class UploaderScreen extends ConsumerWidget {
   }
 
   Future<void> _pickFolder(BuildContext context, WidgetRef ref) async {
+    if (Platform.isAndroid) {
+      try {
+        final discovered = await ref.read(mediaScannerProvider).pickAndScanFolder();
+        if (discovered == null) return;
+        await ref.read(uploadQueueProvider.notifier).addDiscoveredItems(discovered);
+      } catch (e) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Folder scan failed: $e')),
+          );
+        }
+      }
+      return;
+    }
+
     final uri = await FilePicker.pickDirectory(
       dialogTitle: 'Select music folder to upload',
     );
     if (uri == null) return;
     if (uri.scheme == 'file') {
       await ref.read(uploadQueueProvider.notifier).addPaths([uri.toFilePath()]);
-    } else if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'On Android, use "Add Audio Files" to select multiple tracks cleanly.',
-          ),
-        ),
-      );
+    }
+  }
+
+  Future<void> _scanMusicLibrary(BuildContext context, WidgetRef ref) async {
+    try {
+      final discovered = await ref.read(mediaScannerProvider).scanMediaLibrary();
+      await ref.read(uploadQueueProvider.notifier).addDiscoveredItems(discovered);
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Library scan failed: $e')),
+        );
+      }
     }
   }
 
@@ -107,6 +128,12 @@ class UploaderScreen extends ConsumerWidget {
                   icon: const Icon(Icons.folder_open_rounded),
                   label: const Text('Scan Folder'),
                 ),
+                if (Platform.isAndroid)
+                  OutlinedButton.icon(
+                    onPressed: queue.isRunning ? null : () => _scanMusicLibrary(context, ref),
+                    icon: const Icon(Icons.library_music_outlined),
+                    label: const Text('Scan Music Library'),
+                  ),
                 if (!queue.isRunning)
                   FilledButton.icon(
                     onPressed: queue.items.isEmpty

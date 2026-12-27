@@ -14,6 +14,7 @@ import '../features/archiver/thumbnail_processor.dart';
 import '../features/archiver/youtube_api_client.dart';
 import '../features/auth/google_oauth_service.dart';
 import '../features/uploader/audio_converter.dart';
+import '../features/uploader/media_scanner_service.dart';
 import '../features/uploader/ytm_library_client.dart';
 import '../features/uploader/ytm_upload_client.dart';
 
@@ -27,6 +28,7 @@ final thumbnailProcessorProvider = Provider<ThumbnailProcessor>((ref) => Thumbna
 final ytmUploadClientProvider = Provider<YtmUploadClient>((ref) => YtmUploadClient());
 final ytmLibraryClientProvider = Provider<YtmLibraryClient>((ref) => YtmLibraryClient());
 final audioConverterProvider = Provider<AudioConverterService>((ref) => AudioConverterService());
+final mediaScannerProvider = Provider<MediaScannerService>((ref) => MediaScannerService());
 
 final googleOAuthProvider = Provider<GoogleOAuthService>(
   (ref) => GoogleOAuthService(store: ref.watch(secureStoreProvider)),
@@ -283,6 +285,50 @@ class UploadQueueController extends Notifier<UploadQueueState> {
     );
   }
 
+  Future<void> addDiscoveredItems(List<DiscoveredAudioItem> discovered) async {
+    final existing = state.items.map((e) => e.path).toSet();
+    final added = <UploadItem>[];
+
+    for (final d in discovered) {
+      if (existing.contains(d.uri)) continue;
+      final directlySupported = YtmUploadClient.isSupportedFile(d.fileName);
+      final convertible = AudioConverterService.isConvertibleFile(d.fileName);
+      if (!directlySupported && !convertible) continue;
+      existing.add(d.uri);
+      final willConvert = !directlySupported && convertible && state.autoConvertToM4a;
+      added.add(UploadItem(
+        path: d.uri,
+        fileName: d.fileName,
+        sizeBytes: d.sizeBytes,
+        title: d.title,
+        artist: d.artist,
+        album: d.album.isNotEmpty ? d.album : d.relativeFolder,
+        status: (directlySupported || willConvert) ? UploadStatus.queued : UploadStatus.unsupported,
+        errorMessage: directlySupported
+            ? ''
+            : willConvert
+                ? 'Will auto-convert to 320 kbps M4A before upload.'
+                : 'Unsupported format. Enable Auto-convert to upload.',
+      ));
+    }
+
+    if (added.isNotEmpty) {
+      state = UploadQueueState(
+        items: [...state.items, ...added],
+        isRunning: state.isRunning,
+        autoConvertToM4a: state.autoConvertToM4a,
+        statusMessage: 'Added ${added.length} track(s) from nested folders.',
+      );
+    } else {
+      state = UploadQueueState(
+        items: state.items,
+        isRunning: state.isRunning,
+        autoConvertToM4a: state.autoConvertToM4a,
+        statusMessage: 'No new audio files found.',
+      );
+    }
+  }
+
   Future<void> addPaths(List<String> paths) async {
     final existing = state.items.map((e) => e.path).toSet();
     final added = <UploadItem>[];
@@ -401,6 +447,7 @@ class UploadQueueController extends Notifier<UploadQueueState> {
 
     final uploader = ref.read(ytmUploadClientProvider);
     final converter = ref.read(audioConverterProvider);
+    final scanner = ref.read(mediaScannerProvider);
     final localDb = ref.read(localDbProvider);
     final list = [...state.items];
 
@@ -413,41 +460,61 @@ class UploadQueueController extends Notifier<UploadQueueState> {
         continue;
       }
 
-      final sourceFile = File(item.path);
-      if (!await sourceFile.exists()) {
-        list[i] = item.copyWith(status: UploadStatus.failed, errorMessage: 'File missing.');
-        state = UploadQueueState(
-          items: [...list],
-          isRunning: true,
-          autoConvertToM4a: autoConvert,
-        );
-        continue;
-      }
-
-      // Local SHA-256 deduplication on ORIGINAL file so re-scans skip conversion too!
-      final sha = item.sha256.isNotEmpty ? item.sha256 : await HashUtils.sha256File(sourceFile);
-      if (await localDb.isHashUploaded(sha)) {
-        list[i] = item.copyWith(
-          sha256: sha,
-          status: UploadStatus.skippedDuplicate,
-          progress: 1.0,
-          errorMessage: 'Already uploaded earlier (matched SHA-256).',
-        );
-        state = UploadQueueState(
-          items: [...list],
-          isRunning: true,
-          autoConvertToM4a: autoConvert,
-          statusMessage: 'Skipped duplicate: ${item.displayTitle}',
-        );
-        continue;
-      }
-
-      File uploadFile = sourceFile;
+      File? tempStaged;
       File? tempConverted;
 
       try {
-        if (!YtmUploadClient.isSupportedFile(sourceFile.path)) {
-          if (!autoConvert || !AudioConverterService.isConvertibleFile(sourceFile.path)) {
+        File sourceFile;
+        if (item.path.startsWith('content://')) {
+          list[i] = item.copyWith(
+            status: UploadStatus.uploading,
+            progress: 0.0,
+            errorMessage: 'Reading file from Android storage...',
+          );
+          state = UploadQueueState(
+            items: [...list],
+            isRunning: true,
+            autoConvertToM4a: autoConvert,
+            statusMessage: 'Staging ${item.displayTitle}...',
+          );
+          final stagedPath = await scanner.copyUriToTemp(item.path, item.fileName);
+          tempStaged = File(stagedPath);
+          sourceFile = tempStaged;
+        } else {
+          sourceFile = File(item.path);
+          if (!await sourceFile.exists()) {
+            list[i] = item.copyWith(status: UploadStatus.failed, errorMessage: 'File missing.');
+            state = UploadQueueState(
+              items: [...list],
+              isRunning: true,
+              autoConvertToM4a: autoConvert,
+            );
+            continue;
+          }
+        }
+
+        // Local SHA-256 deduplication on ORIGINAL file so re-scans skip conversion too!
+        final sha = item.sha256.isNotEmpty ? item.sha256 : await HashUtils.sha256File(sourceFile);
+        if (await localDb.isHashUploaded(sha)) {
+          list[i] = item.copyWith(
+            sha256: sha,
+            status: UploadStatus.skippedDuplicate,
+            progress: 1.0,
+            errorMessage: 'Already uploaded earlier (matched SHA-256).',
+          );
+          state = UploadQueueState(
+            items: [...list],
+            isRunning: true,
+            autoConvertToM4a: autoConvert,
+            statusMessage: 'Skipped duplicate: ${item.displayTitle}',
+          );
+          continue;
+        }
+
+        File uploadFile = sourceFile;
+
+        if (!YtmUploadClient.isSupportedFile(item.fileName)) {
+          if (!autoConvert || !AudioConverterService.isConvertibleFile(item.fileName)) {
             list[i] = item.copyWith(
               status: UploadStatus.unsupported,
               errorMessage: 'Unsupported format and auto-convert is disabled.',
@@ -473,8 +540,30 @@ class UploadQueueController extends Notifier<UploadQueueState> {
             statusMessage: 'Converting ${item.displayTitle} → 320 kbps M4A...',
           );
 
+          // Best-effort metadata read from original before transcoding
+          AudioMetadata? sourceMeta;
+          try {
+            sourceMeta = readMetadata(sourceFile, getImage: true);
+          } catch (_) {}
+
           tempConverted = await converter.convertToM4a(inputFile: sourceFile);
           uploadFile = tempConverted;
+
+          // Best-effort copy of title/artist/album/cover art onto converted M4A
+          try {
+            final tTitle = sourceMeta?.title ?? item.title;
+            final tArtist = sourceMeta?.artist ?? item.artist;
+            final tAlbum = sourceMeta?.album ?? item.album;
+            final pics = sourceMeta?.pictures ?? const [];
+            if (tTitle.isNotEmpty || tArtist.isNotEmpty || tAlbum.isNotEmpty || pics.isNotEmpty) {
+              updateMetadata(uploadFile, (m) {
+                if (tTitle.isNotEmpty) m.setTitle(tTitle);
+                if (tArtist.isNotEmpty) m.setArtist(tArtist);
+                if (tAlbum.isNotEmpty) m.setAlbum(tAlbum);
+                if (pics.isNotEmpty) m.setPictures(pics);
+              });
+            }
+          } catch (_) {}
         }
 
         list[i] = item.copyWith(
@@ -539,6 +628,11 @@ class UploadQueueController extends Notifier<UploadQueueState> {
         if (tempConverted != null && await tempConverted.exists()) {
           try {
             await tempConverted.delete();
+          } catch (_) {}
+        }
+        if (tempStaged != null && await tempStaged.exists()) {
+          try {
+            await tempStaged.delete();
           } catch (_) {}
         }
       }
