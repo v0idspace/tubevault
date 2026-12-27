@@ -9,6 +9,7 @@ import '../../app/providers.dart';
 import '../../app/theme.dart';
 import '../../core/models/models.dart';
 import '../../core/utils/header_parser.dart';
+import 'ytm_login_webview_screen.dart';
 
 class AuthScreen extends ConsumerStatefulWidget {
   const AuthScreen({super.key});
@@ -190,6 +191,30 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
       setState(() => _firebaseStatus = '$e');
     } finally {
       if (mounted) setState(() => _busyFirebase = false);
+    }
+  }
+
+  Future<void> _openInAppYtmLogin() async {
+    final auth = await Navigator.push<YtmBrowserAuth>(
+      context,
+      MaterialPageRoute(builder: (_) => const YtmLoginWebViewScreen()),
+    );
+    if (auth == null) return;
+    setState(() {
+      _busyYtm = true;
+      _ytmStatus = 'Verifying captured YouTube Music session...';
+    });
+    try {
+      final tracks = await ref.read(ytmLibraryClientProvider).fetchUploadedSongs(auth, limit: 25);
+      await ref.read(accountProvider.notifier).saveYtmAuth(auth);
+      ref.invalidate(cloudLibraryProvider);
+      setState(() {
+        _ytmStatus = 'Connected! Found ${tracks.length}${tracks.length == 25 ? '+' : ''} uploaded track(s).';
+      });
+    } catch (e) {
+      setState(() => _ytmStatus = 'Session captured, verification failed: $e');
+    } finally {
+      if (mounted) setState(() => _busyYtm = false);
     }
   }
 
@@ -522,8 +547,10 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    'Done once on a computer: open music.youtube.com → F12 → Network → '
-                    'filter "browse" → right-click → Copy as cURL, then send it here (or import browser.json).',
+                    Platform.isAndroid
+                        ? 'Tap "In-App Login" to sign into music.youtube.com once — TubeVault captures the session automatically and closes the login window. (Or paste cURL / import browser.json below.)'
+                        : 'Done once on a computer: open music.youtube.com → F12 → Network → '
+                            'filter "browse" → right-click → Copy as cURL, then paste here (or import browser.json).',
                     style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                   ),
                   const SizedBox(height: 12),
@@ -531,17 +558,36 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                     spacing: 10,
                     runSpacing: 8,
                     children: [
-                      FilledButton.icon(
-                        onPressed: _busyYtm ? null : _pasteFromClipboardAndVerify,
-                        icon: _busyYtm
-                            ? const SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                              )
-                            : const Icon(Icons.content_paste_rounded, size: 18),
-                        label: const Text('Paste & Verify'),
-                      ),
+                      if (Platform.isAndroid)
+                        FilledButton.icon(
+                          onPressed: _busyYtm ? null : _openInAppYtmLogin,
+                          icon: const Icon(Icons.login_rounded, size: 18),
+                          label: const Text('In-App Login'),
+                        ),
+                      if (Platform.isAndroid)
+                        OutlinedButton.icon(
+                          onPressed: _busyYtm ? null : _pasteFromClipboardAndVerify,
+                          icon: _busyYtm
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Icon(Icons.content_paste_rounded, size: 18),
+                          label: const Text('Paste & Verify'),
+                        )
+                      else
+                        FilledButton.icon(
+                          onPressed: _busyYtm ? null : _pasteFromClipboardAndVerify,
+                          icon: _busyYtm
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                )
+                              : const Icon(Icons.content_paste_rounded, size: 18),
+                          label: const Text('Paste & Verify'),
+                        ),
                       OutlinedButton.icon(
                         onPressed: _busyYtm ? null : _importBrowserJson,
                         icon: const Icon(Icons.file_open_outlined, size: 18),
