@@ -338,7 +338,9 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                   Text(
                     googleOk
                         ? 'Signed in${account!.googleCreds!.email.isNotEmpty ? ' as ${account.googleCreds!.email}' : ''}.'
-                        : 'Download your free OAuth JSON once from Google Cloud Console, import it here, and tap Sign in.',
+                        : _clientIdCtrl.text.trim().isNotEmpty
+                            ? 'OAuth config is ready — tap Sign in with Google.'
+                            : 'Download your free OAuth JSON once from Google Cloud Console, import it here, and tap Sign in.',
                     style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                   ),
                   const SizedBox(height: 12),
@@ -346,11 +348,12 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                     spacing: 10,
                     runSpacing: 8,
                     children: [
-                      OutlinedButton.icon(
-                        onPressed: _busyGoogle ? null : _importOAuthJson,
-                        icon: const Icon(Icons.file_open_outlined, size: 18),
-                        label: const Text('Import OAuth JSON'),
-                      ),
+                      if (_clientIdCtrl.text.trim().isEmpty)
+                        OutlinedButton.icon(
+                          onPressed: _busyGoogle ? null : _importOAuthJson,
+                          icon: const Icon(Icons.file_open_outlined, size: 18),
+                          label: const Text('Import OAuth JSON'),
+                        ),
                       FilledButton.icon(
                         onPressed: _busyGoogle ? null : _signInGoogle,
                         icon: _busyGoogle
@@ -408,6 +411,11 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                       Wrap(
                         spacing: 8,
                         children: [
+                          OutlinedButton.icon(
+                            onPressed: _busyGoogle ? null : _importOAuthJson,
+                            icon: const Icon(Icons.file_open_outlined, size: 16),
+                            label: const Text('Import JSON'),
+                          ),
                           FilledButton.tonal(
                             onPressed: _busyGoogle ? null : _saveManualToken,
                             child: const Text('Use Token'),

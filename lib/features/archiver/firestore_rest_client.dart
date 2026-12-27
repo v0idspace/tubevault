@@ -161,29 +161,85 @@ class FirestoreRestClient {
     );
     if (dbCheck.statusCode == 200) return;
 
-    onStatus?.call('Enabling Firestore API...');
-    await _client.post(
+    onStatus?.call('Enabling Firestore API on "$projectId"...');
+    final enableResp = await _client.post(
       Uri.parse(
         'https://serviceusage.googleapis.com/v1/projects/$projectId/services/firestore.googleapis.com:enable',
       ),
       headers: _authHeaders(accessToken, json: true),
       body: '{}',
     );
-
-    onStatus?.call('Creating free-tier Firestore database ($locationId)...');
-    final createDb = await _client.post(
-      Uri.parse(
-        'https://firestore.googleapis.com/v1/projects/$projectId/databases?databaseId=(default)',
-      ),
-      headers: _authHeaders(accessToken, json: true),
-      body: jsonEncode({
-        'type': 'FIRESTORE_NATIVE',
-        'locationId': locationId,
-      }),
-    );
-    if (createDb.statusCode >= 300 && !createDb.body.contains('ALREADY_EXISTS')) {
-      throw StateError('Firestore database creation failed (${createDb.statusCode}): ${createDb.body}');
+    if (enableResp.statusCode < 300) {
+      final enableOp = jsonDecode(enableResp.body) as Map<String, Object?>;
+      final opName = enableOp['name'] as String?;
+      if (opName != null && enableOp['done'] != true) {
+        await _pollOperation(
+          'https://serviceusage.googleapis.com/v1/$opName',
+          accessToken,
+        );
+      }
     }
+
+    // Also make sure service is truly propagated before calling createDatabase
+    // (brand-new GCP projects commonly return transient 403/404 for 5-20s).
+    const maxAttempts = 6;
+    String lastBody = '';
+    int lastStatus = 0;
+    for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+      onStatus?.call(
+        attempt == 1
+            ? 'Creating free-tier Firestore database ($locationId)...'
+            : 'Waiting for Firestore API propagation ($attempt/$maxAttempts)...',
+      );
+      final createDb = await _client.post(
+        Uri.parse(
+          'https://firestore.googleapis.com/v1/projects/$projectId/databases?databaseId=(default)',
+        ),
+        headers: _authHeaders(accessToken, json: true),
+        body: jsonEncode({
+          'type': 'FIRESTORE_NATIVE',
+          'locationId': locationId,
+        }),
+      );
+      lastStatus = createDb.statusCode;
+      lastBody = createDb.body;
+      if (createDb.statusCode < 300 ||
+          createDb.body.contains('ALREADY_EXISTS') ||
+          createDb.statusCode == 409) {
+        // Wait for the database creation LRO if returned.
+        if (createDb.statusCode < 300) {
+          try {
+            final op = jsonDecode(createDb.body) as Map<String, Object?>;
+            final opName = op['name'] as String?;
+            if (opName != null && op['done'] != true) {
+              await _pollOperation(
+                'https://firestore.googleapis.com/v1/$opName',
+                accessToken,
+              );
+            }
+          } catch (_) {}
+        }
+        return;
+      }
+
+      // Check if database already exists (sometimes reported as 404/403 during race)
+      final recheck = await _client.get(
+        Uri.parse('https://firestore.googleapis.com/v1/projects/$projectId/databases/(default)'),
+        headers: _authHeaders(accessToken),
+      );
+      if (recheck.statusCode == 200) return;
+
+      final retryable = createDb.statusCode == 404 ||
+          createDb.statusCode == 403 ||
+          createDb.statusCode == 503;
+      if (!retryable || attempt == maxAttempts) break;
+      await Future<void>.delayed(Duration(seconds: 4 * attempt));
+    }
+    throw StateError(
+      'Firestore database creation failed ($lastStatus): $lastBody\n'
+      'Tip: Tap "Find My Projects" and pick an existing project with Firebase active '
+      '(or create Firestore once in Firebase Console, then tap "Find My Projects").',
+    );
   }
 
   Future<void> _pollOperation(String url, String accessToken) async {
