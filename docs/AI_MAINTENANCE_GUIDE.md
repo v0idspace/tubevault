@@ -10,6 +10,70 @@ If YouTube, Google Drive, or Android changes something in 2–3 years, point you
 
 ---
 
+## Future Breakpoints — Risk Matrix & AI Repair Playbooks (2027–2029+)
+
+When diagnosing a broken build years from now, start with the highest-risk layer below and read the linked source files before editing. **First verify cookie expiry is not the cause** (Google web sessions naturally expire every few weeks/months; tapping **`Accounts → Re-sign in`** refreshes them without code changes).
+
+### 1. Google Drive Web Sync (`clients6.google.com/drive/v2internal`) — **Medium–High Risk (6–24 mo)**
+- **Observed migration trend (2026-12-28):** Drive Web already routes calls like `POST /v1/apps:list` and `POST /v1/sharedDrives:list` to **`drivefrontend-pa.clients6.google.com`**, sending extra headers:
+  `x-goog-drive-client-version`, `x-goog-ext-472780938-jspb`, `x-goog-fieldmask`, `x-server-token`.
+  `clients6.google.com/drive/v2internal/files` and `/upload/drive/v2internal/files?uploadType=resumable` still work using the same dynamic 39-char `key=` captured from `drivefrontend-pa`.
+- **Expected failure modes:**
+  1. `403 accessNotConfigured` / `unregistered callers` → `session.driveApiKey` is empty or rotated; re-check `shouldInterceptRequest` in `YtmLoginActivity.kt` (currently matches `clients6.google.com` / `googleapis.com` with `key=AIzaSy...`).
+  2. `404` / `410` / `400` on `/drive/v2internal/files` → Google retired `v2internal`; migrate `DriveWebClient` (`lib/features/archiver/drive_web_client.dart`) to `drivefrontend-pa.clients6.google.com/v1/*` (or whichever host Drive Web calls).
+  3. `403` even with valid key & cookies → Google began enforcing `x-server-token`, `x-goog-drive-client-version`, or `x-goog-ext-*-jspb`; capture them in `YtmLoginActivity.shouldInterceptRequest()` (or DevTools HAR) and pass through `DriveWebClient._headers()`.
+  4. `403` / `400` on `Authorization` → verify `HashUtils.buildSapisidHash(..., include1P3P: true, rawCookie: cookie)` still signs `SAPISIDHASH`, `SAPISID1PHASH`, and `SAPISID3PHASH` with their own distinct cookies (`SAPISID`, `__Secure-1PAPISID`, `__Secure-3PAPISID`).
+  5. HTTP `200` returning HTML (`<title>Google Drive: Sign-in</title>` or `/challenge/`) → session/bot check; re-login once or fall back to local `.tvault.zip`.
+- **Fastest live re-discovery playbook:**
+  - Add temporary `Log.i("TubeVaultDriveProbe", ...)` inside `YtmLoginActivity.shouldInterceptRequest()` logging **only** `method`, `host`, `path`, `queryParameterNames`, and `requestHeaders.keys` (lowercase header **names**, never values/cookies!).
+  - Tap **`Accounts → Re-sign in`** (preserves existing WebView cookies while `account.isConnected` is true — no password re-entry needed!) and read `adb logcat -d -s TubeVaultDriveProbe`.
+  - Remove the temporary `Log.i` lines once fixed.
+- **Files:** `lib/features/archiver/drive_web_client.dart`, `android/app/src/main/kotlin/dev/voidspace/tubevault/YtmLoginActivity.kt`, `android/app/src/main/kotlin/dev/voidspace/tubevault/MainActivity.kt`, `lib/core/utils/hash_utils.dart`, `test/drive_web_client_test.dart`.
+- **Reference:** [docs/DRIVE_INTERNAL_API.md](DRIVE_INTERNAL_API.md).
+
+### 2. Android One-Login WebView (`YtmLoginActivity.kt`) — **Medium Risk (1–2 yr)**
+- **Expected failure modes:**
+  1. `"This browser or app may not be secure"` during Google email/password entry → Google tightened WebView / Client Hints (`Sec-CH-UA`) detection. Compare `YtmLoginActivity.kt` UA cleaning (keeps `WebSettings.getDefaultUserAgent(this)`, strips only `; wv` and `Version/X.X `) against active open-source YouTube Music clients (`Metrolist`, `Echo-Music`, `InnerTune`).
+  2. `HOP_YOUTUBE` or `HOP_DRIVE` times out without cookies → increase `HOP_TIMEOUT_MS` / `DRIVE_HOP_TIMEOUT_MS` or update `DRIVE_URL` / redirect URL detection.
+  3. `drive.google.com` stops firing XHR requests with `key=AIzaSy...` on `/drive/mobile/my-drive` → switch `wv.settings.userAgentString` to Desktop UA *only* during `HOP_DRIVE` (after `musicCookie` & `youtubeCookie` are captured) or load `https://drive.google.com/drive/my-drive` with `Desktop` mode.
+- **Files:** `android/app/src/main/kotlin/dev/voidspace/tubevault/YtmLoginActivity.kt`, `lib/features/auth/auth_screen.dart`.
+- **Fallback:** Desktop/Android **`Paste & Verify`** & **`Import browser.json`** always work without WebView.
+
+### 3. YouTube InnerTube Playlist Archiver (`InnertubePlaylistClient`) — **Low–Medium Risk (1–3+ yr)**
+- **Expected failure modes:**
+  1. `400` / `403` `API_KEY_INVALID` or client version error → check `refreshConfig()` regexes (`"INNERTUBE_API_KEY"`, `"INNERTUBE_CLIENT_VERSION"`, `"VISITOR_DATA"`).
+  2. Empty playlist list or missing items → Google renamed `FEplaylist_aggregation` / `FEmusic_liked_playlists` or renderer keys (`playlistRenderer`, `gridPlaylistRenderer`, `musicTwoRowItemRenderer`, `playlistVideoRenderer`, `musicResponsiveListItemRenderer`).
+  3. Stuck at page 1 (~100 items) → continuation token path changed (`_extractContinuationToken()`). Keep rule: page 2+ sends `continuation` **without** `browseId`.
+  4. `/player` returns `LOGIN_REQUIRED` / bot check / missing description → compare live `POST https://www.youtube.com/youtubei/v1/player` against `parsePlayerResponse()` and `microformat.playerMicroformatRenderer`.
+  5. Date off by 1 day in non-UTC timezones → keep date-only `YYYY-MM-DD` normalization to `T00:00:00Z`.
+- **Files:** `lib/features/archiver/innertube_playlist_client.dart`, `lib/features/archiver/sync_engine.dart`, `test/innertube_playlist_client_test.dart`, `test/sync_and_archive_test.dart`.
+
+### 4. YouTube Music Uploader & Cloud Library (`YtmUploadClient`, `YtmLibraryClient`) — **Low Risk (2–4+ yr)**
+- **Expected failure modes:**
+  1. `400` or missing `x-goog-upload-url` header → check latest `sigma67/ytmusicapi` (`ytmusicapi/mixins/uploads.py`, `constants.py`, `helpers.py`).
+  2. Cloud Library scan returns `0` tracks → check `FEmusic_library_privately_owned_tracks` tab/shelf/continuation parsers in `ytm_library_client.dart` (compare against `ytmusicapi/parsers/uploads.py`).
+  3. Transient `503` / `429` spikes → `YtmUploadClient` already uses `maxRetries = 6`, exponential backoff + jitter (`0–3 s`), and `Retry-After`.
+- **Files:** `lib/features/uploader/ytm_upload_client.dart`, `lib/features/uploader/ytm_library_client.dart`, `test/ytm_upload_client_test.dart`.
+
+### 5. Local Storage, `.tvault.zip`, `MediaCodec`, Android Scoped Storage — **Very Low Risk (5+ yr)**
+- **Expected failure modes:**
+  1. Future Android SDK blocks/changes `MediaStore.Downloads` or `READ_MEDIA_AUDIO` → update `MainActivity.kt` (`writeDownloadsArchive`, `scanMediaLibrary`) and `AndroidManifest.xml`.
+  2. `archive` package major upgrade breaks `ZipFileEncoder` / `InputFileStream` / `OutputFileStream` → check `lib/core/storage/archive_service.dart` against `test/sync_and_archive_test.dart`.
+  3. New audio codec fails conversion on newer Android → inspect `AudioConverter.kt` (note: `c2.qti.aac.hw.encoder` caps at 192 kbps on Snapdragon; software `c2.android.aac.encoder` handles 320 kbps AAC-LC).
+  4. `Invalid argument(s): object is unsendable` → an inline closure inside a class/controller was passed to `Isolate.run`; extract it to a top-level function.
+- **Files:** `lib/core/storage/archive_service.dart`, `lib/core/storage/local_db.dart`, `android/app/src/main/kotlin/dev/voidspace/tubevault/MainActivity.kt`, `android/app/src/main/kotlin/dev/voidspace/tubevault/AudioConverter.kt`, `android/app/src/main/kotlin/dev/voidspace/tubevault/AndroidMediaScanner.kt`.
+
+### Agent Verification Loop After Any Fix
+```bash
+flutter analyze
+flutter test
+flutter build apk --release   # zero --dart-define secrets needed
+```
+*(On Windows, set `$env:JAVA_TOOL_OPTIONS = "-Djava.net.preferIPv4Stack=true"` if Gradle hangs on IPv6.)*
+If you add/rename/delete files, refresh the knowledge graph via `graphify` (`graphify-out/GRAPH_REPORT.md` & `graph.json`) — never commit `graphify-out/.graphify_root` or any captured cookies/tokens/HAR files.
+
+---
+
 ## Quick Diagnostic Checklist
 
 | Symptom | Most Likely Cause | Where to Look & Fix |
