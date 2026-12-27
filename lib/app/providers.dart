@@ -538,17 +538,33 @@ class UploadQueueController extends Notifier<UploadQueueState> {
     }
   }
 
+  static const int minSongSizeBytes = 500 * 1024; // 500 KB
+  static const int minSongDurationMs = 45 * 1000; // 45 s
+
+  /// Skips ringtones, notifications, and game SFX during bulk library/folder scans.
+  /// Size must be >= 500 KB, and when duration is known (> 0) it must be > 45 s.
+  static bool passesMusicFilter({required int sizeBytes, int durationMs = 0}) {
+    if (sizeBytes < minSongSizeBytes) return false;
+    if (durationMs > 0 && durationMs <= minSongDurationMs) return false;
+    return true;
+  }
+
   Future<void> addDiscoveredItems(List<DiscoveredAudioItem> discovered) async {
     final existing = state.items.map((e) => e.path).toSet();
     final localKeys = await ref.read(localDbProvider).getUploadedFileKeys();
     final added = <UploadItem>[];
     var matched = 0;
+    var filteredOut = 0;
 
     for (final d in discovered) {
       if (existing.contains(d.uri)) continue;
       final directlySupported = YtmUploadClient.isSupportedFile(d.fileName);
       final convertible = AudioConverterService.isConvertibleFile(d.fileName);
       if (!directlySupported && !convertible) continue;
+      if (!passesMusicFilter(sizeBytes: d.sizeBytes, durationMs: d.durationMs)) {
+        filteredOut++;
+        continue;
+      }
       existing.add(d.uri);
       final willConvert = !directlySupported && convertible && state.autoConvertToM4a;
       var item = UploadItem(
@@ -582,13 +598,14 @@ class UploadQueueController extends Notifier<UploadQueueState> {
       added.add(item);
     }
 
+    final filterNote = filteredOut > 0 ? ', skipped $filteredOut short/small (<500 KB or ≤45 s)' : '';
     if (added.isNotEmpty) {
       final all = [...state.items, ...added];
       state = state.copyWith(
         items: all,
         cloudMatchedCount: all.where((e) => e.inCloudLibrary).length,
         statusMessage:
-            'Added ${added.length} track(s)${matched > 0 ? ' ($matched already in cloud & deselected)' : ''}.',
+            'Added ${added.length} track(s)${matched > 0 ? ' ($matched already in cloud & deselected)' : ''}$filterNote.',
       );
       // If cloud library wasn't indexed yet, apply cached Library data or scan automatically!
       if (_cloudIndex == null) {
@@ -600,13 +617,18 @@ class UploadQueueController extends Notifier<UploadQueueState> {
         }
       }
     } else {
-      state = state.copyWith(statusMessage: 'No new audio files found.');
+      state = state.copyWith(
+        statusMessage: filteredOut > 0
+            ? 'No new songs found (skipped $filteredOut short/small file(s) <500 KB or ≤45 s).'
+            : 'No new audio files found.',
+      );
     }
   }
 
   Future<void> addPaths(List<String> paths) async {
     final existing = state.items.map((e) => e.path).toSet();
     final added = <UploadItem>[];
+    var filteredOut = 0;
 
     for (final rawPath in paths) {
       final entityType = await FileSystemEntity.type(rawPath);
@@ -617,32 +639,45 @@ class UploadQueueController extends Notifier<UploadQueueState> {
             if (YtmUploadClient.isSupportedFile(entity.path) ||
                 AudioConverterService.isConvertibleFile(entity.path)) {
               existing.add(entity.path);
-              added.add(await _inspectFile(entity));
+              final inspected = await _inspectFile(entity, applyFilter: true);
+              if (inspected == null) {
+                filteredOut++;
+              } else {
+                added.add(inspected);
+              }
             }
           }
         }
       } else if (entityType == FileSystemEntityType.file && !existing.contains(rawPath)) {
         existing.add(rawPath);
-        added.add(await _inspectFile(File(rawPath)));
+        final inspected = await _inspectFile(File(rawPath), applyFilter: false);
+        if (inspected != null) added.add(inspected);
       }
     }
 
+    final filterNote = filteredOut > 0 ? ' (skipped $filteredOut short/small file(s) <500 KB or ≤45 s)' : '';
     if (added.isNotEmpty) {
       final all = [...state.items, ...added];
       state = state.copyWith(
         items: all,
         cloudMatchedCount: all.where((e) => e.inCloudLibrary).length,
-        statusMessage: 'Added ${added.length} file(s) to queue.',
+        statusMessage: 'Added ${added.length} file(s) to queue$filterNote.',
+      );
+    } else if (filteredOut > 0) {
+      state = state.copyWith(
+        statusMessage: 'No songs added$filterNote.',
       );
     }
   }
 
-  Future<UploadItem> _inspectFile(File file) async {
+  Future<UploadItem?> _inspectFile(File file, {bool applyFilter = false}) async {
     final size = await file.length();
+    if (applyFilter && size < minSongSizeBytes) return null;
     final fileName = p.basename(file.path);
     var title = '';
     var artist = '';
     var album = '';
+    var durationMs = 0;
     final directlySupported = YtmUploadClient.isSupportedFile(file.path);
     final convertible = AudioConverterService.isConvertibleFile(file.path);
     final willConvert = !directlySupported && convertible && state.autoConvertToM4a;
@@ -653,7 +688,12 @@ class UploadQueueController extends Notifier<UploadQueueState> {
         title = meta.title ?? '';
         artist = meta.artist ?? '';
         album = meta.album ?? '';
+        durationMs = meta.duration?.inMilliseconds ?? 0;
       } catch (_) {}
+    }
+
+    if (applyFilter && !passesMusicFilter(sizeBytes: size, durationMs: durationMs)) {
+      return null;
     }
 
     var item = UploadItem(

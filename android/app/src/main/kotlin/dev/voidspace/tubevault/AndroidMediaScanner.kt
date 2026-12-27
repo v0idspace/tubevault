@@ -112,6 +112,7 @@ object AndroidMediaScanner {
             MediaStore.Audio.Media.ARTIST,
             MediaStore.Audio.Media.ALBUM,
             MediaStore.Audio.Media.SIZE,
+            MediaStore.Audio.Media.DURATION,
             MediaStore.Audio.Media.RELATIVE_PATH,
             @Suppress("DEPRECATION")
             MediaStore.Audio.Media.DATA,
@@ -138,6 +139,7 @@ object AndroidMediaScanner {
             val artistIdx = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST)
             val albumIdx = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM)
             val sizeIdx = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE)
+            val durIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION)
             val relIdx = cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
             @Suppress("DEPRECATION")
             val dataIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
@@ -152,6 +154,7 @@ object AndroidMediaScanner {
                 val albumRaw = if (albumIdx >= 0) cursor.getString(albumIdx) ?: "" else ""
                 val album = if (albumRaw == "<unknown>") "" else albumRaw
                 val size = if (sizeIdx >= 0) cursor.getLong(sizeIdx).coerceAtLeast(0L) else 0L
+                val durationMs = if (durIdx >= 0) cursor.getLong(durIdx).coerceAtLeast(0L) else 0L
                 val rel = if (relIdx >= 0) cursor.getString(relIdx) ?: "" else ""
                 val filePath = if (dataIdx >= 0) cursor.getString(dataIdx) ?: "" else ""
                 val uri = ContentUris.withAppendedId(collection, id)
@@ -161,6 +164,7 @@ object AndroidMediaScanner {
                         "uri" to uri.toString(),
                         "fileName" to name,
                         "sizeBytes" to size,
+                        "durationMs" to durationMs,
                         "relativeFolder" to rel.trimEnd('/'),
                         "title" to title,
                         "artist" to artist,

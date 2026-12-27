@@ -10,6 +10,7 @@ class DiscoveredAudioItem {
     this.artist = '',
     this.album = '',
     this.filePath = '',
+    this.durationMs = 0,
   });
 
   final String uri;
@@ -20,6 +21,7 @@ class DiscoveredAudioItem {
   final String artist;
   final String album;
   final String filePath;
+  final int durationMs;
 
   static DiscoveredAudioItem fromMap(Map<Object?, Object?> m) => DiscoveredAudioItem(
         uri: (m['uri'] as String?) ?? '',
@@ -30,6 +32,7 @@ class DiscoveredAudioItem {
         artist: (m['artist'] as String?) ?? '',
         album: (m['album'] as String?) ?? '',
         filePath: (m['filePath'] as String?) ?? '',
+        durationMs: (m['durationMs'] as num?)?.toInt() ?? 0,
       );
 }
 

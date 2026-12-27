@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:path/path.dart' as p;
+import 'package:tubevault/app/providers.dart';
 import 'package:tubevault/core/models/models.dart';
 import 'package:tubevault/features/uploader/audio_converter.dart';
 import 'package:tubevault/features/uploader/ytm_library_client.dart';
@@ -545,5 +546,12 @@ void main() {
       () => htmlRedirectLib.fetchUploadedSongs(testAuth, limit: null),
       throwsA(isA<StateError>()),
     );
+  });
+
+  test('passesMusicFilter skips ringtones/SFX <500 KB or <=45 s', () {
+    expect(UploadQueueController.passesMusicFilter(sizeBytes: 511999, durationMs: 180000), isFalse);
+    expect(UploadQueueController.passesMusicFilter(sizeBytes: 600000, durationMs: 45000), isFalse);
+    expect(UploadQueueController.passesMusicFilter(sizeBytes: 512000, durationMs: 45001), isTrue);
+    expect(UploadQueueController.passesMusicFilter(sizeBytes: 512000, durationMs: 0), isTrue);
   });
 }
