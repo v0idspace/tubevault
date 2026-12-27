@@ -554,4 +554,22 @@ void main() {
     expect(UploadQueueController.passesMusicFilter(sizeBytes: 512000, durationMs: 45001), isTrue);
     expect(UploadQueueController.passesMusicFilter(sizeBytes: 512000, durationMs: 0), isTrue);
   });
+
+  test('background isolate helpers run cleanly without capturing unsendable state', () async {
+    final src = File(p.join(tempDir.path, 'src.bin'));
+    final dst = File(p.join(tempDir.path, 'dst.bin'));
+    await src.writeAsBytes([1, 2, 3, 4]);
+    await dst.writeAsBytes([5, 6, 7, 8]);
+
+    final hash = await sha256FileInBackground(src.path);
+    expect(hash.length, 64);
+
+    await copyAudioTagsInBackground(
+      srcPath: src.path,
+      outPath: dst.path,
+      fallbackTitle: 'Test',
+      fallbackArtist: 'Artist',
+      fallbackAlbum: 'Album',
+    );
+  });
 }

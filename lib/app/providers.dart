@@ -21,6 +21,36 @@ import '../features/uploader/media_scanner_service.dart';
 import '../features/uploader/ytm_library_client.dart';
 import '../features/uploader/ytm_upload_client.dart';
 
+/// Top-level helper so `Isolate.run` cannot capture `UploadQueueController` / `Ref`.
+Future<void> copyAudioTagsInBackground({
+  required String srcPath,
+  required String outPath,
+  required String fallbackTitle,
+  required String fallbackArtist,
+  required String fallbackAlbum,
+}) =>
+    Isolate.run(() {
+      try {
+        final sourceMeta = readMetadata(File(srcPath), getImage: true);
+        final tTitle = sourceMeta.title ?? fallbackTitle;
+        final tArtist = sourceMeta.artist ?? fallbackArtist;
+        final tAlbum = sourceMeta.album ?? fallbackAlbum;
+        final pics = sourceMeta.pictures;
+        if (tTitle.isNotEmpty || tArtist.isNotEmpty || tAlbum.isNotEmpty || pics.isNotEmpty) {
+          updateMetadata(File(outPath), (m) {
+            if (tTitle.isNotEmpty) m.setTitle(tTitle);
+            if (tArtist.isNotEmpty) m.setArtist(tArtist);
+            if (tAlbum.isNotEmpty) m.setAlbum(tAlbum);
+            if (pics.isNotEmpty) m.setPictures(pics);
+          });
+        }
+      } catch (_) {}
+    });
+
+/// Top-level helper so `Isolate.run` cannot capture `UploadQueueController` / `Ref`.
+Future<String> sha256FileInBackground(String path) =>
+    Isolate.run(() => HashUtils.sha256File(File(path)));
+
 /// Removes any orphaned temp files left behind if the OS force-stopped the app mid-upload.
 Future<void> cleanupOrphanedTempFiles() async {
   try {
@@ -878,8 +908,7 @@ class UploadQueueController extends Notifier<UploadQueueState> {
           } else if (Platform.isAndroid) {
             sha = await scanner.sha256File(sourceFile.path);
           } else {
-            final srcPathForHash = sourceFile.path;
-            sha = await Isolate.run(() => HashUtils.sha256File(File(srcPathForHash)));
+            sha = await sha256FileInBackground(sourceFile.path);
           }
           if (await localDb.isHashUploaded(sha)) {
             processed++;
@@ -933,24 +962,14 @@ class UploadQueueController extends Notifier<UploadQueueState> {
               uploadFile = tempConverted;
               final outPath = uploadFile.path;
 
-              // Copy tags & album art on a background isolate so multi-MB artwork never stalls UI.
-              await Isolate.run(() {
-                try {
-                  final sourceMeta = readMetadata(File(srcPath), getImage: true);
-                  final tTitle = sourceMeta.title ?? fallbackTitle;
-                  final tArtist = sourceMeta.artist ?? fallbackArtist;
-                  final tAlbum = sourceMeta.album ?? fallbackAlbum;
-                  final pics = sourceMeta.pictures;
-                  if (tTitle.isNotEmpty || tArtist.isNotEmpty || tAlbum.isNotEmpty || pics.isNotEmpty) {
-                    updateMetadata(File(outPath), (m) {
-                      if (tTitle.isNotEmpty) m.setTitle(tTitle);
-                      if (tArtist.isNotEmpty) m.setArtist(tArtist);
-                      if (tAlbum.isNotEmpty) m.setAlbum(tAlbum);
-                      if (pics.isNotEmpty) m.setPictures(pics);
-                    });
-                  }
-                } catch (_) {}
-              });
+              // Copy tags & album art via top-level isolate helper (no controller `this` capture).
+              await copyAudioTagsInBackground(
+                srcPath: srcPath,
+                outPath: outPath,
+                fallbackTitle: fallbackTitle,
+                fallbackArtist: fallbackArtist,
+                fallbackAlbum: fallbackAlbum,
+              );
             } finally {
               convertGate.release();
             }
