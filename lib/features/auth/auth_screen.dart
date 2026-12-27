@@ -9,7 +9,6 @@ import '../../app/providers.dart';
 import '../../app/theme.dart';
 import '../../core/models/models.dart';
 import '../../core/utils/header_parser.dart';
-import 'ytm_login_webview_screen.dart';
 
 class AuthScreen extends ConsumerStatefulWidget {
   const AuthScreen({super.key});
@@ -195,24 +194,46 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
   }
 
   Future<void> _openInAppYtmLogin() async {
-    final auth = await Navigator.push<YtmBrowserAuth>(
-      context,
-      MaterialPageRoute(builder: (_) => const YtmLoginWebViewScreen()),
-    );
-    if (auth == null) return;
+    const channel = MethodChannel('dev.voidspace.tubevault/cookies');
     setState(() {
       _busyYtm = true;
-      _ytmStatus = 'Verifying captured YouTube Music session...';
+      _ytmStatus = 'Opening YouTube Music sign-in...';
     });
     try {
+      final raw = await channel.invokeMapMethod<String, Object?>(
+        'launchYtmLogin',
+        {'clearCookies': true},
+      );
+      if (raw == null) {
+        setState(() => _ytmStatus = 'Sign-in cancelled.');
+        return;
+      }
+      final cookie = (raw['cookie'] as String?) ?? '';
+      if (cookie.isEmpty) {
+        setState(() => _ytmStatus = 'No cookies captured.');
+        return;
+      }
+      final auth = YtmBrowserAuth(
+        cookie: cookie,
+        authUser: ((raw['authUser'] as String?) ?? '0').trim().isEmpty
+            ? '0'
+            : (raw['authUser'] as String).trim(),
+        origin: 'https://music.youtube.com',
+        visitorId: (raw['visitorId'] as String?) ?? '',
+        userAgent: ((raw['userAgent'] as String?) ?? '').isNotEmpty
+            ? raw['userAgent'] as String
+            : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:132.0) Gecko/20100101 Firefox/132.0',
+      );
+      setState(() => _ytmStatus = 'Verifying captured YouTube Music session...');
       final tracks = await ref.read(ytmLibraryClientProvider).fetchUploadedSongs(auth, limit: 25);
       await ref.read(accountProvider.notifier).saveYtmAuth(auth);
       ref.invalidate(cloudLibraryProvider);
       setState(() {
-        _ytmStatus = 'Connected! Found ${tracks.length}${tracks.length == 25 ? '+' : ''} uploaded track(s).';
+        _ytmStatus =
+            'Connected! Found ${tracks.length}${tracks.length == 25 ? '+' : ''} uploaded track(s).';
       });
     } catch (e) {
-      setState(() => _ytmStatus = 'Session captured, verification failed: $e');
+      setState(() => _ytmStatus = 'Sign-in error: $e');
     } finally {
       if (mounted) setState(() => _busyYtm = false);
     }

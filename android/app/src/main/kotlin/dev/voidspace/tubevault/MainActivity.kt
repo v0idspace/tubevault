@@ -1,5 +1,7 @@
 package dev.voidspace.tubevault
 
+import android.app.Activity
+import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.webkit.CookieManager
@@ -11,6 +13,8 @@ import java.util.concurrent.Executors
 class MainActivity : FlutterActivity() {
     private val converterChannel = "dev.voidspace.tubevault/audio_converter"
     private val cookieChannel = "dev.voidspace.tubevault/cookies"
+    private val loginRequestCode = 9421
+    private var pendingLoginResult: MethodChannel.Result? = null
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -19,10 +23,17 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, cookieChannel)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "getCookies" -> {
-                        val url = call.argument<String>("url") ?: "https://music.youtube.com"
-                        val cookies = CookieManager.getInstance().getCookie(url) ?: ""
-                        result.success(cookies)
+                    "launchYtmLogin" -> {
+                        if (pendingLoginResult != null) {
+                            result.error("BUSY", "Login window is already open.", null)
+                            return@setMethodCallHandler
+                        }
+                        pendingLoginResult = result
+                        val intent = Intent(this, YtmLoginActivity::class.java).apply {
+                            putExtra("clear_cookies", call.argument<Boolean>("clearCookies") ?: true)
+                        }
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(intent, loginRequestCode)
                     }
                     "clearCookies" -> {
                         CookieManager.getInstance().removeAllCookies {
@@ -33,6 +44,7 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, converterChannel)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -59,6 +71,29 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == loginRequestCode) {
+            val pending = pendingLoginResult
+            pendingLoginResult = null
+            if (pending == null) return
+            if (resultCode == Activity.RESULT_OK && data != null) {
+                pending.success(
+                    mapOf(
+                        "cookie" to (data.getStringExtra(YtmLoginActivity.EXTRA_COOKIE) ?: ""),
+                        "visitorId" to (data.getStringExtra(YtmLoginActivity.EXTRA_VISITOR_DATA) ?: ""),
+                        "authUser" to (data.getStringExtra(YtmLoginActivity.EXTRA_AUTH_USER) ?: "0"),
+                        "userAgent" to (data.getStringExtra(YtmLoginActivity.EXTRA_USER_AGENT) ?: ""),
+                    ),
+                )
+            } else {
+                pending.success(null)
+            }
+        }
     }
 
     override fun onDestroy() {

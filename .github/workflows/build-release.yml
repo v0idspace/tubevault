@@ -41,9 +41,16 @@ jobs:
           cache: true
       - run: flutter pub get
       - name: Build release APKs (universal + split ABI)
+        env:
+          OAUTH_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
+          OAUTH_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
         run: |
-          flutter build apk --release
-          flutter build apk --release --split-per-abi
+          flutter build apk --release \
+            --dart-define="GOOGLE_OAUTH_CLIENT_ID=$OAUTH_CLIENT_ID" \
+            --dart-define="GOOGLE_OAUTH_CLIENT_SECRET=$OAUTH_CLIENT_SECRET"
+          flutter build apk --release --split-per-abi \
+            --dart-define="GOOGLE_OAUTH_CLIENT_ID=$OAUTH_CLIENT_ID" \
+            --dart-define="GOOGLE_OAUTH_CLIENT_SECRET=$OAUTH_CLIENT_SECRET"
       - uses: actions/upload-artifact@v4
         with:
           name: tubevault-android-apk
@@ -61,7 +68,15 @@ jobs:
           cache: true
       - run: flutter config --enable-windows-desktop
       - run: flutter pub get
-      - run: flutter build windows --release
+      - name: Build Windows release binary
+        env:
+          OAUTH_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
+          OAUTH_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
+        shell: pwsh
+        run: |
+          flutter build windows --release `
+            --dart-define="GOOGLE_OAUTH_CLIENT_ID=$env:OAUTH_CLIENT_ID" `
+            --dart-define="GOOGLE_OAUTH_CLIENT_SECRET=$env:OAUTH_CLIENT_SECRET"
       - name: Package Windows release zip
         shell: pwsh
         run: |

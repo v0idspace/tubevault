@@ -48,8 +48,6 @@ dependencies:
   image: ^4.15.1
   audio_metadata_reader: ^1.8.1
   intl: ^0.20.3
-  webview_flutter: ^4.14.1
-
 dev_dependencies:
   flutter_test:
     sdk: flutter
