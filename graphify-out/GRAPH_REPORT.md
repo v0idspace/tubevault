@@ -1,10 +1,10 @@
 # Graph Report - tubevault  (2026-12-28)
 
 ## Corpus Check
-- Corpus is ~34,846 words - fits in a single context window. You may not need a graph.
+- Corpus is ~34,902 words - fits in a single context window. You may not need a graph.
 
 ## Summary
-- 942 nodes · 1308 edges · 48 communities (39 shown, 9 thin omitted)
+- 944 nodes · 1311 edges · 47 communities (38 shown, 9 thin omitted)
 - Extraction: 99% EXTRACTED · 1% INFERRED · 0% AMBIGUOUS · INFERRED: 14 edges (avg confidence: 0.85)
 - Token cost: 0 input · 0 output
 
@@ -39,7 +39,6 @@
 - Community 27
 - Community 28
 - Community 29
-- Community 30
 - Community 31
 - Community 32
 - Community 33
@@ -52,7 +51,6 @@
 - Community 40
 - Community 41
 - Community 42
-- Community 43
 
 ## God Nodes (most connected - your core abstractions)
 1. `Win32Window` - 27 edges
@@ -81,7 +79,7 @@
 ## Import Cycles
 - None detected.
 
-## Communities (48 total, 9 thin omitted)
+## Communities (47 total, 9 thin omitted)
 
 ### Community 0 - "Community 0"
 Cohesion: 0.02
@@ -96,60 +94,60 @@ Cohesion: 0.05
 Nodes (5): AndroidMediaScanner, MainActivity, YtmLoginActivity, WebChromeClient, WebViewClient
 
 ### Community 3 - "Community 3"
+Cohesion: 0.06
+Nodes (51): accountProvider, firestoreClientProvider, googleOAuthProvider, localDbProvider, playlistsProvider, scanCloudLibraryAndMatch, signOutGoogle, syncControllerProvider (+43 more)
+
+### Community 4 - "Community 4"
 Cohesion: 0.05
 Nodes (47): name, runs-on, steps, name, needs, runs-on, steps, name (+39 more)
 
-### Community 4 - "Community 4"
-Cohesion: 0.08
-Nodes (34): accountProvider, firestoreClientProvider, googleOAuthProvider, scanCloudLibraryAndMatch, signOutGoogle, ytmLibraryClientProvider, _AuthScreenState, _autoCreateFirebase (+26 more)
-
 ### Community 5 - "Community 5"
-Cohesion: 0.06
-Nodes (29): clearFirebaseProjectId, clearOAuthCredentials, clearYtmBrowserAuth, _envClientId, _envClientSecret, _envFirebaseProject, _kFirebaseProjectId, _kOAuthClientId (+21 more)
-
-### Community 6 - "Community 6"
 Cohesion: 0.06
 Nodes (30): addedAt, _base, categoryId, channelId, channelTitle, _client, description, durationIso (+22 more)
 
-### Community 7 - "Community 7"
+### Community 6 - "Community 6"
 Cohesion: 0.06
 Nodes (30): dependencies, audio_metadata_reader, crypto, cupertino_icons, file_picker, flutter, flutter_riverpod, flutter_secure_storage (+22 more)
 
-### Community 8 - "Community 8"
+### Community 7 - "Community 7"
 Cohesion: 0.07
 Nodes (29): _authHeaders, _client, createTubeVaultProject, decodePlaylist, decodeVideo, _docsBase, enableFirebaseAndFirestore, encodePlaylistFields (+21 more)
+
+### Community 8 - "Community 8"
+Cohesion: 0.07
+Nodes (22): clearUploadHistory, _db, deletePlaylist, getAllDownedVideos, getPlaylist, getPlaylists, getUploadedFileKeys, getVideosForPlaylist (+14 more)
 
 ### Community 9 - "Community 9"
 Cohesion: 0.07
 Nodes (27): _apiKey, _asList, _baseApi, buildMatchIndex, _client, _clientVersion, _colText, _context (+19 more)
 
 ### Community 10 - "Community 10"
-Cohesion: 0.10
-Nodes (18): mediaScannerProvider, uploadQueueProvider, build, createState, dispose, _followActive, _hideCompleted, _lastFollowedIndex (+10 more)
+Cohesion: 0.08
+Nodes (22): clearFirebaseProjectId, clearOAuthCredentials, clearYtmBrowserAuth, _envClientId, _envClientSecret, _envFirebaseProject, _kFirebaseProjectId, _kOAuthClientId (+14 more)
 
 ### Community 11 - "Community 11"
-Cohesion: 0.11
-Nodes (4): wWinMain(), CreateAndAttachConsole(), GetCommandLineArguments(), Utf8FromUtf16()
+Cohesion: 0.10
+Nodes (16): mediaScannerProvider, uploadQueueProvider, build, createState, dispose, _followActive, _hideCompleted, _lastFollowedIndex (+8 more)
 
 ### Community 12 - "Community 12"
-Cohesion: 0.09
-Nodes (19): UploadStatus, _baseHeaders, baseRetryDelay, _client, _headerIgnoreCase, _isRetryable, isSupportedFile, maxFileSizeBytes (+11 more)
+Cohesion: 0.08
+Nodes (20): UploadStatus, _baseHeaders, baseRetryDelay, _client, _headerIgnoreCase, _isRetryable, isSupportedFile, _jitterRng (+12 more)
 
 ### Community 13 - "Community 13"
 Cohesion: 0.10
 Nodes (17): SecureStore, _awaitCallbackCode, _client, defaultScopes, _exchangeCode, _fetchUserEmail, getSavedCredentials, getValidAccessToken (+9 more)
 
 ### Community 14 - "Community 14"
-Cohesion: 0.16
-Nodes (15): localDbProvider, playlistsProvider, syncControllerProvider, youtubeApiProvider, build, PlaylistBrowserScreen, _PlaylistBrowserScreenState, _reload (+7 more)
+Cohesion: 0.11
+Nodes (8): _dir, _ensureDir, _fileFor, read, ThumbCache, totalSizeBytes, write, main
 
 ### Community 15 - "Community 15"
 Cohesion: 0.11
-Nodes (15): clearUploadHistory, _db, deletePlaylist, getAllDownedVideos, getPlaylist, getPlaylists, getUploadedFileKeys, getVideosForPlaylist (+7 more)
+Nodes (17): album, artist, _channel, copyUriToTemp, DiscoveredAudioItem, durationMs, fileName, filePath (+9 more)
 
 ### Community 16 - "Community 16"
-Cohesion: 0.11
-Nodes (17): album, artist, _channel, copyUriToTemp, DiscoveredAudioItem, durationMs, fileName, filePath (+9 more)
+Cohesion: 0.15
+Nodes (10): thumbnailLoaderProvider, VideoSnapshot, CloudLibraryScreen, onOpenAccounts, ArchivedThumbnail, borderRadius, build, height (+2 more)
 
 ### Community 17 - "Community 17"
 Cohesion: 0.17
@@ -160,24 +158,24 @@ Cohesion: 0.12
 Nodes (11): FirestoreRestClient, _classifyStatus, _firestore, _localDb, reconcileSnapshots, SyncEngine, syncPlaylist, _thumbCache (+3 more)
 
 ### Community 19 - "Community 19"
-Cohesion: 0.16
-Nodes (9): thumbnailLoaderProvider, VideoSnapshot, onOpenAccounts, ArchivedThumbnail, borderRadius, build, height, video (+1 more)
-
-### Community 20 - "Community 20"
 Cohesion: 0.15
 Nodes (14): AccountController, AccountSnapshot, build, clearYtmAuth, saveYtmAuth, secureStoreProvider, setFirebaseProjectId, syncAll (+6 more)
+
+### Community 20 - "Community 20"
+Cohesion: 0.13
+Nodes (7): VideoDetailSheet, build, createState, _index, main, _openAccounts, TubeVaultApp
 
 ### Community 21 - "Community 21"
 Cohesion: 0.15
 Nodes (9): _AddPlaylistDialog, _AddPlaylistDialogState, _controller, createState, dispose, _importing, onOpenAccounts, _HomeShell (+1 more)
 
 ### Community 22 - "Community 22"
-Cohesion: 0.13
-Nodes (7): VideoDetailSheet, build, createState, _index, main, _openAccounts, TubeVaultApp
-
-### Community 23 - "Community 23"
 Cohesion: 0.14
 Nodes (7): Win32Window::Destroy(), Win32Window::GetClientArea(), Win32Window::Show(), Win32Window, child_content_, quit_on_close_, window_handle_
+
+### Community 25 - "Community 25"
+Cohesion: 0.18
+Nodes (4): wWinMain(), CreateAndAttachConsole(), GetCommandLineArguments(), Utf8FromUtf16()
 
 ### Community 26 - "Community 26"
 Cohesion: 0.14
@@ -188,10 +186,6 @@ Cohesion: 0.17
 Nodes (7): _client, fetchAndCompress, jpegQuality, _processInIsolate, targetHeight, targetWidth, ThumbnailProcessor
 
 ### Community 28 - "Community 28"
-Cohesion: 0.18
-Nodes (10): addDiscoveredItems, audioConverterProvider, cloudLibraryProvider, _SimpleStringNotifier, startQueue, UploadQueueController, UploadQueueState, ytmUploadClientProvider (+2 more)
-
-### Community 29 - "Community 29"
 Cohesion: 0.17
 Nodes (9): _compact, compactNumber, _date, durationFromSeconds, fileSize, Formatters, parseIsoDuration, relativeTime (+1 more)
 
@@ -204,56 +198,56 @@ Cohesion: 0.20
 Nodes (5): FlutterWindow::OnDestroy(), FlutterWindow, flutter_controller_, project_, Win32Window::OnDestroy()
 
 ### Community 33 - "Community 33"
-Cohesion: 0.20
-Nodes (7): _dir, _ensureDir, _fileFor, read, ThumbCache, totalSizeBytes, write
-
-### Community 34 - "Community 34"
 Cohesion: 0.27
 Nodes (3): EnableNonClientDpiScaling, Scale(), Win32Window::Win32Window()
 
-### Community 35 - "Community 35"
+### Community 34 - "Community 34"
 Cohesion: 0.20
 Nodes (8): PlaylistSnapshot, createState, dispose, _downedOnly, initState, playlist, _searchController, _videosFuture
+
+### Community 35 - "Community 35"
+Cohesion: 0.22
+Nodes (9): addDiscoveredItems, audioConverterProvider, cloudLibraryProvider, _SimpleStringNotifier, startQueue, UploadQueueController, UploadQueueState, ytmUploadClientProvider (+1 more)
 
 ### Community 37 - "Community 37"
 Cohesion: 0.25
 Nodes (3): RegisterPlugins(), FlutterWindow::OnCreate(), Win32Window::OnCreate()
 
-### Community 39 - "Community 39"
+### Community 38 - "Community 38"
 Cohesion: 0.25
 Nodes (5): buildSapisidHash, extractSapisidFromCookie, HashUtils, sha256File, sha256Hex
 
-### Community 40 - "Community 40"
+### Community 39 - "Community 39"
 Cohesion: 0.25
 Nodes (3): WindowClassRegistrar, class_registered_, instance_
 
-### Community 41 - "Community 41"
+### Community 40 - "Community 40"
 Cohesion: 0.33
 Nodes (5): analyzer, exclude, include, linter, rules
 
-### Community 42 - "Community 42"
+### Community 41 - "Community 41"
 Cohesion: 0.50
 Nodes (3): Point, x, y
 
-### Community 43 - "Community 43"
+### Community 42 - "Community 42"
 Cohesion: 0.50
 Nodes (3): Size, height, width
 
 ## Knowledge Gaps
-- **453 isolated node(s):** `_SimpleSemaphore`, `ThumbnailCacheKey`, `thumbCacheProvider`, `thumbnailProcessorProvider`, `googleCreds` (+448 more)
-  These have ≤1 connection - possible missing edges. (Counts symbols only; 638 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **454 isolated node(s):** `_SimpleSemaphore`, `ThumbnailCacheKey`, `thumbCacheProvider`, `thumbnailProcessorProvider`, `googleCreds` (+449 more)
+  These have ≤1 connection - possible missing edges. (Counts symbols only; 639 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
 - **9 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `Win32Window` connect `Community 23` to `Community 11`, `Community 32`, `Community 34`, `Community 36`, `Community 37`, `Community 42`, `Community 43`?**
+- **Why does `Win32Window` connect `Community 22` to `Community 30`, `Community 32`, `Community 33`, `Community 36`, `Community 37`, `Community 41`, `Community 42`?**
   _High betweenness centrality (0.059) - this node is a cross-community bridge._
 - **What connects `_SimpleSemaphore`, `ThumbnailCacheKey`, `thumbCacheProvider` to the rest of the system?**
-  _453 weakly-connected nodes found - possible missing edges._
+  _454 weakly-connected nodes found - possible missing edges._
 - **Should `Community 0` be split into smaller, more focused modules?**
   _Cohesion score 0.018867924528301886 - nodes in this community are weakly interconnected._
-- **Why does `FlutterWindow` connect `Community 32` to `Community 11`, `Community 23`, `Community 30`, `Community 37`?**
+- **Why does `FlutterWindow` connect `Community 32` to `Community 22`, `Community 29`, `Community 30`, `Community 37`?**
   _High betweenness centrality (0.018) - this node is a cross-community bridge._
 - **Should `Community 1` be split into smaller, more focused modules?**
   _Cohesion score 0.027777777777777776 - nodes in this community are weakly interconnected._

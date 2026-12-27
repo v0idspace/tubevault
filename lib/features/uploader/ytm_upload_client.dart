@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import '../../core/models/models.dart';
@@ -25,13 +26,14 @@ class UploadResult {
 class YtmUploadClient {
   YtmUploadClient({
     http.Client? client,
-    this.maxRetries = 5,
+    this.maxRetries = 6,
     this.baseRetryDelay = const Duration(seconds: 5),
   }) : _client = client ?? http.Client();
 
   final http.Client _client;
   final int maxRetries;
   final Duration baseRetryDelay;
+  static final Random _jitterRng = Random();
 
   static const Set<String> supportedExtensions = {'mp3', 'm4a', 'wma', 'flac', 'ogg'};
   static const int maxFileSizeBytes = 314572800; // 300 MB
@@ -194,7 +196,7 @@ class YtmUploadClient {
             message: 'Network error: $e',
           );
         }
-        await Future<void>.delayed(baseRetryDelay * attempt);
+        await Future<void>.delayed(_retryDelay(const {}, attempt));
       }
     }
 
@@ -227,7 +229,12 @@ class YtmUploadClient {
         return Duration(seconds: seconds.clamp(1, 60));
       }
     }
-    return baseRetryDelay * attempt;
+    // Exponential backoff (5s, 10s, 20s, 40s, 60s...) + jitter to prevent
+    // parallel workers from re-colliding on Google 503 bursts.
+    final shift = (attempt - 1).clamp(0, 6);
+    final expMs = (baseRetryDelay.inMilliseconds * (1 << shift)).clamp(0, 60000);
+    final jitterMs = baseRetryDelay.inMilliseconds >= 1000 ? _jitterRng.nextInt(3000) : 0;
+    return Duration(milliseconds: expMs + jitterMs);
   }
 
   static String? _headerIgnoreCase(Map<String, String> headers, String target) {
