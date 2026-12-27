@@ -15,7 +15,7 @@ import java.nio.ByteOrder
  * MediaExtractor + MediaCodec (AAC-LC 320 kbps) + MediaMuxer (.m4a).
  */
 object AudioConverter {
-    private const val TIMEOUT_US = 10_000L
+    private const val WAIT_TIMEOUT_US = 2_000L
 
     fun convertToM4a(inputPath: String, outputPath: String, bitrateBps: Int = 320_000): String {
         val inputFile = File(inputPath)
@@ -109,18 +109,23 @@ object AudioConverter {
             val bytesPerFrame = sourceChannels * bytesPerSample
             val rawReadBuffer = ByteBuffer.allocateDirect(64 * 1024).order(ByteOrder.LITTLE_ENDIAN)
 
-            fun drainEncoder() {
+            fun drainEncoder(initialTimeoutUs: Long): Boolean {
+                var didWork = false
+                var waitUs = initialTimeoutUs
                 while (true) {
-                    val outIdx = encoder.dequeueOutputBuffer(encBufferInfo, TIMEOUT_US)
+                    val outIdx = encoder.dequeueOutputBuffer(encBufferInfo, waitUs)
+                    waitUs = 0L // Wait at most once; drain all remaining ready packets immediately.
                     when {
-                        outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> return
+                        outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> return didWork
                         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                             check(!muxerStarted) { "Muxer format changed twice" }
                             muxerTrackIndex = muxer.addTrack(encoder.outputFormat)
                             muxer.start()
                             muxerStarted = true
+                            didWork = true
                         }
                         outIdx >= 0 -> {
+                            didWork = true
                             val outBuf = encoder.getOutputBuffer(outIdx)
                             if (encBufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
                                 encBufferInfo.size = 0
@@ -136,9 +141,10 @@ object AudioConverter {
                             encoder.releaseOutputBuffer(outIdx, false)
                             if (encBufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
                                 encoderDone = true
-                                return
+                                return true
                             }
                         }
+                        else -> return didWork
                     }
                 }
             }
@@ -146,9 +152,11 @@ object AudioConverter {
             fun feedPcmToEncoder(pcm16Bytes: ByteArray, ptsUs: Long, isEos: Boolean) {
                 var offset = 0
                 while (offset < pcm16Bytes.size || (isEos && offset == 0)) {
-                    val encInIdx = encoder.dequeueInputBuffer(TIMEOUT_US)
+                    val encInIdx = encoder.dequeueInputBuffer(0L)
                     if (encInIdx < 0) {
-                        drainEncoder()
+                        if (!drainEncoder(0L)) {
+                            drainEncoder(WAIT_TIMEOUT_US)
+                        }
                         continue
                     }
                     val encInBuf = encoder.getInputBuffer(encInIdx)!!
@@ -175,7 +183,9 @@ object AudioConverter {
             }
 
             while (!encoderDone) {
+                var didWork = false
                 if (isRawPcm && !encoderInputDone) {
+                    didWork = true
                     rawReadBuffer.clear()
                     val sampleSize = extractor.readSampleData(rawReadBuffer, 0)
                     if (sampleSize < 0) {
@@ -191,8 +201,9 @@ object AudioConverter {
                     }
                 } else if (!isRawPcm) {
                     if (!extractorDone) {
-                        val decInIdx = decoder!!.dequeueInputBuffer(TIMEOUT_US)
+                        val decInIdx = decoder!!.dequeueInputBuffer(0L)
                         if (decInIdx >= 0) {
+                            didWork = true
                             val decInBuf = decoder.getInputBuffer(decInIdx)!!
                             val sampleSize = extractor.readSampleData(decInBuf, 0)
                             if (sampleSize < 0) {
@@ -210,8 +221,9 @@ object AudioConverter {
                     }
 
                     if (!decoderDone) {
-                        val decOutIdx = decoder!!.dequeueOutputBuffer(decBufferInfo, TIMEOUT_US)
+                        val decOutIdx = decoder!!.dequeueOutputBuffer(decBufferInfo, 0L)
                         if (decOutIdx >= 0) {
+                            didWork = true
                             val decOutBuf = decoder.getOutputBuffer(decOutIdx)
                             val eos = decBufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                             if (decBufferInfo.size > 0 && decOutBuf != null) {
@@ -225,11 +237,19 @@ object AudioConverter {
                             }
                             decoder.releaseOutputBuffer(decOutIdx, false)
                             if (eos) decoderDone = true
+                        } else if (decOutIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                            didWork = true
                         }
                     }
                 }
 
-                drainEncoder()
+                if (drainEncoder(0L)) {
+                    didWork = true
+                }
+                if (!didWork) {
+                    // Nothing ready on either codec; wait briefly so we don't busy-spin CPU.
+                    drainEncoder(WAIT_TIMEOUT_US)
+                }
             }
 
             if (!muxerStarted) {

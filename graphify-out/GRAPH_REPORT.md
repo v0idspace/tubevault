@@ -1,10 +1,10 @@
 # Graph Report - tubevault  (2026-12-27)
 
 ## Corpus Check
-- Corpus is ~33,836 words - fits in a single context window. You may not need a graph.
+- Corpus is ~34,036 words - fits in a single context window. You may not need a graph.
 
 ## Summary
-- 931 nodes · 1294 edges · 50 communities (41 shown, 9 thin omitted)
+- 931 nodes · 1295 edges · 50 communities (41 shown, 9 thin omitted)
 - Extraction: 99% EXTRACTED · 1% INFERRED · 0% AMBIGUOUS · INFERRED: 14 edges (avg confidence: 0.85)
 - Token cost: 0 input · 0 output
 
@@ -41,7 +41,7 @@
 - Community 29
 - Community 30
 - Community 31
-- Community 33
+- Community 32
 - Community 34
 - Community 35
 - Community 36
@@ -121,12 +121,12 @@ Cohesion: 0.07
 Nodes (27): _apiKey, _asList, _baseApi, buildMatchIndex, _client, _clientVersion, _colText, _context (+19 more)
 
 ### Community 9 - "Community 9"
-Cohesion: 0.08
-Nodes (22): clearFirebaseProjectId, clearOAuthCredentials, clearYtmBrowserAuth, _envClientId, _envClientSecret, _envFirebaseProject, _kFirebaseProjectId, _kOAuthClientId (+14 more)
+Cohesion: 0.10
+Nodes (18): mediaScannerProvider, uploadQueueProvider, build, createState, dispose, _followActive, _hideCompleted, _lastFollowedIndex (+10 more)
 
 ### Community 10 - "Community 10"
-Cohesion: 0.10
-Nodes (16): mediaScannerProvider, uploadQueueProvider, build, createState, dispose, _followActive, _hideCompleted, _lastFollowedIndex (+8 more)
+Cohesion: 0.08
+Nodes (22): clearFirebaseProjectId, clearOAuthCredentials, clearYtmBrowserAuth, _envClientId, _envClientSecret, _envFirebaseProject, _kFirebaseProjectId, _kOAuthClientId (+14 more)
 
 ### Community 11 - "Community 11"
 Cohesion: 0.09
@@ -141,12 +141,12 @@ Cohesion: 0.10
 Nodes (18): _busyFirebase, _busyGoogle, _busyYtm, _clientIdCtrl, _clientSecretCtrl, createState, _discoveredProjects, dispose (+10 more)
 
 ### Community 14 - "Community 14"
-Cohesion: 0.14
-Nodes (17): localDbProvider, playlistsProvider, syncControllerProvider, youtubeApiProvider, build, PlaylistBrowserScreen, _PlaylistBrowserScreenState, _reload (+9 more)
-
-### Community 15 - "Community 15"
 Cohesion: 0.12
 Nodes (8): _dir, _ensureDir, _fileFor, read, ThumbCache, totalSizeBytes, write, main
+
+### Community 15 - "Community 15"
+Cohesion: 0.13
+Nodes (15): AccountController, AccountSnapshot, build, clearYtmAuth, saveYtmAuth, secureStoreProvider, setFirebaseProjectId, _SimpleStringNotifier (+7 more)
 
 ### Community 16 - "Community 16"
 Cohesion: 0.12
@@ -154,71 +154,71 @@ Nodes (11): FirestoreRestClient, _classifyStatus, _firestore, _localDb, reconcil
 
 ### Community 17 - "Community 17"
 Cohesion: 0.20
-Nodes (16): accountProvider, firestoreClientProvider, googleOAuthProvider, signOutGoogle, syncAll, SyncController, syncEngineProvider, syncOne (+8 more)
+Nodes (16): accountProvider, firestoreClientProvider, googleOAuthProvider, scanCloudLibraryAndMatch, signOutGoogle, ytmLibraryClientProvider, _AuthScreenState, _autoCreateFirebase (+8 more)
 
 ### Community 18 - "Community 18"
-Cohesion: 0.14
-Nodes (14): AccountController, AccountSnapshot, build, clearYtmAuth, saveYtmAuth, scanCloudLibraryAndMatch, secureStoreProvider, setFirebaseProjectId (+6 more)
-
-### Community 19 - "Community 19"
 Cohesion: 0.13
 Nodes (7): VideoDetailSheet, build, createState, _index, main, _openAccounts, TubeVaultApp
 
-### Community 20 - "Community 20"
+### Community 19 - "Community 19"
 Cohesion: 0.15
 Nodes (9): _AddPlaylistDialog, _AddPlaylistDialogState, _controller, createState, dispose, _importing, onOpenAccounts, _HomeShell (+1 more)
 
-### Community 21 - "Community 21"
+### Community 20 - "Community 20"
 Cohesion: 0.13
 Nodes (14): album, artist, _channel, copyUriToTemp, DiscoveredAudioItem, fileName, fromMap, MediaScannerService (+6 more)
 
-### Community 22 - "Community 22"
+### Community 21 - "Community 21"
 Cohesion: 0.14
 Nodes (7): Win32Window::Destroy(), Win32Window::GetClientArea(), Win32Window::Show(), Win32Window, child_content_, quit_on_close_, window_handle_
 
-### Community 25 - "Community 25"
+### Community 24 - "Community 24"
 Cohesion: 0.18
 Nodes (4): wWinMain(), CreateAndAttachConsole(), GetCommandLineArguments(), Utf8FromUtf16()
 
-### Community 26 - "Community 26"
+### Community 25 - "Community 25"
 Cohesion: 0.14
 Nodes (12): borderDark, cardDark, dark, downRed, light, okGreen, seed, statusOkColor (+4 more)
 
-### Community 27 - "Community 27"
+### Community 26 - "Community 26"
 Cohesion: 0.15
 Nodes (7): _client, fetchAndCompress, jpegQuality, _processInIsolate, targetHeight, targetWidth, ThumbnailProcessor
 
+### Community 27 - "Community 27"
+Cohesion: 0.19
+Nodes (10): playlistsProvider, syncControllerProvider, build, PlaylistBrowserScreen, _PlaylistBrowserScreenState, _syncNow, build, PlaylistsScreen (+2 more)
+
 ### Community 28 - "Community 28"
 Cohesion: 0.21
-Nodes (6): VideoSnapshot, onOpenAccounts, borderRadius, height, video, width
+Nodes (13): addDiscoveredItems, audioConverterProvider, cloudLibraryProvider, localDbProvider, startQueue, UploadQueueController, UploadQueueState, youtubeApiProvider (+5 more)
 
 ### Community 29 - "Community 29"
 Cohesion: 0.21
-Nodes (4): build, show, _statChip, video
+Nodes (6): VideoSnapshot, onOpenAccounts, borderRadius, height, video, width
 
 ### Community 30 - "Community 30"
+Cohesion: 0.21
+Nodes (4): build, show, _statChip, video
+
+### Community 31 - "Community 31"
 Cohesion: 0.17
 Nodes (9): _compact, compactNumber, _date, durationFromSeconds, fileSize, Formatters, parseIsoDuration, relativeTime (+1 more)
 
-### Community 33 - "Community 33"
+### Community 34 - "Community 34"
 Cohesion: 0.18
 Nodes (7): AudioConverterService, _channel, convertibleExtensions, convertToM4a, defaultBitrateKbps, isAvailable, isConvertibleFile
 
-### Community 34 - "Community 34"
+### Community 35 - "Community 35"
 Cohesion: 0.20
 Nodes (5): FlutterWindow::OnDestroy(), FlutterWindow, flutter_controller_, project_, Win32Window::OnDestroy()
 
-### Community 35 - "Community 35"
+### Community 36 - "Community 36"
 Cohesion: 0.27
 Nodes (3): EnableNonClientDpiScaling, Scale(), Win32Window::Win32Window()
 
-### Community 36 - "Community 36"
+### Community 37 - "Community 37"
 Cohesion: 0.20
 Nodes (8): PlaylistSnapshot, createState, dispose, _downedOnly, initState, playlist, _searchController, _videosFuture
-
-### Community 37 - "Community 37"
-Cohesion: 0.22
-Nodes (9): addDiscoveredItems, audioConverterProvider, cloudLibraryProvider, _SimpleStringNotifier, startQueue, UploadQueueController, UploadQueueState, ytmUploadClientProvider (+1 more)
 
 ### Community 39 - "Community 39"
 Cohesion: 0.25
@@ -250,19 +250,19 @@ Nodes (3): Size, height, width
 
 ## Knowledge Gaps
 - **444 isolated node(s):** `_SimpleSemaphore`, `ThumbnailCacheKey`, `thumbCacheProvider`, `thumbnailProcessorProvider`, `googleCreds` (+439 more)
-  These have ≤1 connection - possible missing edges. (Counts symbols only; 629 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+  These have ≤1 connection - possible missing edges. (Counts symbols only; 628 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
 - **9 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `Win32Window` connect `Community 22` to `Community 32`, `Community 34`, `Community 35`, `Community 38`, `Community 40`, `Community 44`, `Community 45`?**
+- **Why does `Win32Window` connect `Community 21` to `Community 33`, `Community 35`, `Community 36`, `Community 38`, `Community 40`, `Community 44`, `Community 45`?**
   _High betweenness centrality (0.060) - this node is a cross-community bridge._
 - **What connects `_SimpleSemaphore`, `ThumbnailCacheKey`, `thumbCacheProvider` to the rest of the system?**
   _444 weakly-connected nodes found - possible missing edges._
 - **Should `Community 0` be split into smaller, more focused modules?**
   _Cohesion score 0.01904761904761905 - nodes in this community are weakly interconnected._
-- **Why does `FlutterWindow` connect `Community 34` to `Community 22`, `Community 31`, `Community 32`, `Community 40`?**
+- **Why does `FlutterWindow` connect `Community 35` to `Community 21`, `Community 32`, `Community 33`, `Community 40`?**
   _High betweenness centrality (0.018) - this node is a cross-community bridge._
 - **Should `Community 1` be split into smaller, more focused modules?**
   _Cohesion score 0.029850746268656716 - nodes in this community are weakly interconnected._

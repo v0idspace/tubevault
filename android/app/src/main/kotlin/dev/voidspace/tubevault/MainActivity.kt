@@ -30,7 +30,10 @@ class MainActivity : FlutterActivity() {
     private var pendingFolderResult: MethodChannel.Result? = null
     private var pendingMediaPermResult: MethodChannel.Result? = null
 
-    private val executor = Executors.newSingleThreadExecutor()
+    // Keep file staging/scanning completely independent from audio transcoding so
+    // a long Opus/WAV conversion never blocks parallel MP3/FLAC uploads.
+    private val ioExecutor = Executors.newFixedThreadPool(4)
+    private val convertExecutor = Executors.newFixedThreadPool(2)
     private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -122,7 +125,7 @@ class MainActivity : FlutterActivity() {
                             result.error("BAD_ARGS", "uri is required", null)
                             return@setMethodCallHandler
                         }
-                        executor.execute {
+                        ioExecutor.execute {
                             try {
                                 val path = AndroidMediaScanner.copyUriToTempFile(this, uriStr, fileName)
                                 mainHandler.post { result.success(path) }
@@ -147,7 +150,7 @@ class MainActivity : FlutterActivity() {
                             result.error("BAD_ARGS", "inputPath and outputPath are required", null)
                             return@setMethodCallHandler
                         }
-                        executor.execute {
+                        convertExecutor.execute {
                             try {
                                 val out = AudioConverter.convertToM4a(inputPath, outputPath, bitrateBps)
                                 mainHandler.post { result.success(out) }
@@ -164,7 +167,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun runMediaStoreScan(result: MethodChannel.Result) {
-        executor.execute {
+        ioExecutor.execute {
             try {
                 val items = AndroidMediaScanner.scanMediaStore(this)
                 mainHandler.post { result.success(items) }
@@ -225,7 +228,7 @@ class MainActivity : FlutterActivity() {
                         Intent.FLAG_GRANT_READ_URI_PERMISSION,
                     )
                 } catch (_: Exception) {}
-                executor.execute {
+                ioExecutor.execute {
                     try {
                         val items = AndroidMediaScanner.scanDocumentTree(this, treeUri)
                         mainHandler.post { pending.success(items) }
@@ -249,7 +252,8 @@ class MainActivity : FlutterActivity() {
         pendingLoginResult = null
         pendingFolderResult = null
         pendingMediaPermResult = null
-        executor.shutdown()
+        ioExecutor.shutdown()
+        convertExecutor.shutdown()
         super.onDestroy()
     }
 }

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 import 'package:audio_metadata_reader/audio_metadata_reader.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -858,28 +859,33 @@ class UploadQueueController extends Notifier<UploadQueueState> {
                 setActive: true,
               );
 
-              AudioMetadata? sourceMeta;
-              try {
-                sourceMeta = readMetadata(sourceFile, getImage: true);
-              } catch (_) {}
+              final srcPath = sourceFile.path;
+              final fallbackTitle = item.title;
+              final fallbackArtist = item.artist;
+              final fallbackAlbum = item.album;
 
               tempConverted = await converter.convertToM4a(inputFile: sourceFile);
               uploadFile = tempConverted;
+              final outPath = uploadFile.path;
 
-              try {
-                final tTitle = sourceMeta?.title ?? item.title;
-                final tArtist = sourceMeta?.artist ?? item.artist;
-                final tAlbum = sourceMeta?.album ?? item.album;
-                final pics = sourceMeta?.pictures ?? const [];
-                if (tTitle.isNotEmpty || tArtist.isNotEmpty || tAlbum.isNotEmpty || pics.isNotEmpty) {
-                  updateMetadata(uploadFile, (m) {
-                    if (tTitle.isNotEmpty) m.setTitle(tTitle);
-                    if (tArtist.isNotEmpty) m.setArtist(tArtist);
-                    if (tAlbum.isNotEmpty) m.setAlbum(tAlbum);
-                    if (pics.isNotEmpty) m.setPictures(pics);
-                  });
-                }
-              } catch (_) {}
+              // Copy tags & album art on a background isolate so multi-MB artwork never stalls UI.
+              await Isolate.run(() {
+                try {
+                  final sourceMeta = readMetadata(File(srcPath), getImage: true);
+                  final tTitle = sourceMeta.title ?? fallbackTitle;
+                  final tArtist = sourceMeta.artist ?? fallbackArtist;
+                  final tAlbum = sourceMeta.album ?? fallbackAlbum;
+                  final pics = sourceMeta.pictures;
+                  if (tTitle.isNotEmpty || tArtist.isNotEmpty || tAlbum.isNotEmpty || pics.isNotEmpty) {
+                    updateMetadata(File(outPath), (m) {
+                      if (tTitle.isNotEmpty) m.setTitle(tTitle);
+                      if (tArtist.isNotEmpty) m.setArtist(tArtist);
+                      if (tAlbum.isNotEmpty) m.setAlbum(tAlbum);
+                      if (pics.isNotEmpty) m.setPictures(pics);
+                    });
+                  }
+                } catch (_) {}
+              });
             } finally {
               convertGate.release();
             }
@@ -896,10 +902,14 @@ class UploadQueueController extends Notifier<UploadQueueState> {
             setActive: true,
           );
 
+          var lastProgressAt = 0;
           final result = await uploader.uploadSong(
             file: uploadFile,
             auth: auth,
             onProgress: (progress) {
+              final nowMs = DateTime.now().millisecondsSinceEpoch;
+              if (progress < 1.0 && (nowMs - lastProgressAt) < 250) return;
+              lastProgressAt = nowMs;
               updateItem(state.items[i].copyWith(progress: progress));
             },
           );
