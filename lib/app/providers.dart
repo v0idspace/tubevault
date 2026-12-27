@@ -531,6 +531,7 @@ class UploadQueueController extends Notifier<UploadQueueState> {
 
   Future<void> addDiscoveredItems(List<DiscoveredAudioItem> discovered) async {
     final existing = state.items.map((e) => e.path).toSet();
+    final localKeys = await ref.read(localDbProvider).getUploadedFileKeys();
     final added = <UploadItem>[];
     var matched = 0;
 
@@ -555,11 +556,17 @@ class UploadQueueController extends Notifier<UploadQueueState> {
                 ? 'Will auto-convert to 320 kbps M4A before upload.'
                 : 'Unsupported format. Enable Auto-convert to upload.',
       );
-      if (_cloudIndex != null && YtmLibraryClient.matchesCloudIndex(item, _cloudIndex!)) {
+      final matchesLocal = localKeys.contains('${d.fileName.toLowerCase()}|${d.sizeBytes}');
+      final matchesCloud =
+          _cloudIndex != null && YtmLibraryClient.matchesCloudIndex(item, _cloudIndex!);
+      if (matchesLocal || matchesCloud) {
         matched++;
         item = item.copyWith(
           inCloudLibrary: true,
           selected: state.skipCloudDuplicates ? false : true,
+          errorMessage: matchesCloud
+              ? 'Already in YouTube Music cloud'
+              : 'Previously uploaded on this device',
         );
       }
       added.add(item);

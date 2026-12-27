@@ -21,24 +21,44 @@ class YtmLibraryClient {
   }) async {
     final tracks = <CloudUploadedTrack>[];
     String? continuation;
+    var isLegacyContinuation = false;
     var first = true;
     final seenTokens = <String>{};
 
     while ((limit == null || tracks.length < limit) && (first || continuation != null)) {
+      if (!first && continuation != null && !seenTokens.add(continuation)) break;
+
+      // Matches ytmusicapi get_continuations_2025():
+      // - Page 1 sends `browseId` ONLY.
+      // - Page 2+ (modern continuationItemRenderer) sends `continuation` ONLY (no browseId!).
+      // - Legacy `nextContinuationData` uses ?ctoken=&continuation=&type=next query params.
+      final Map<String, Object?> body;
+      final String url;
+      if (first) {
+        url = '${_baseApi}browse?alt=json&key=$_apiKey';
+        body = {
+          'browseId': 'FEmusic_library_privately_owned_tracks',
+          'context': _context(),
+        };
+      } else if (isLegacyContinuation) {
+        final enc = Uri.encodeQueryComponent(continuation!);
+        url = '${_baseApi}browse?alt=json&key=$_apiKey&ctoken=$enc&continuation=$enc&type=next';
+        body = {
+          'context': _context(),
+        };
+      } else {
+        url = '${_baseApi}browse?alt=json&key=$_apiKey';
+        body = {
+          'continuation': continuation,
+          'context': _context(),
+        };
+      }
       first = false;
-      if (continuation != null && !seenTokens.add(continuation)) break;
-      final params = continuation != null
-          ? '&ctoken=${Uri.encodeQueryComponent(continuation)}&continuation=${Uri.encodeQueryComponent(continuation)}'
-          : '';
-      final url = '${_baseApi}browse?alt=json&key=$_apiKey$params';
+
       final resp = await _client.post(
         Uri.parse(url),
         headers: _headers(auth),
-        body: jsonEncode({
-          'browseId': 'FEmusic_library_privately_owned_tracks',
-          'continuation': ?continuation,
-          'context': _context(),
-        }),
+        body: jsonEncode(body),
       );
 
       if (resp.statusCode == 401 || resp.statusCode == 403) {
@@ -50,9 +70,11 @@ class YtmLibraryClient {
 
       final json = jsonDecode(resp.body) as Map<String, Object?>;
       final parsed = _parseShelf(json);
+      if (parsed.tracks.isEmpty) break;
       tracks.addAll(parsed.tracks);
       onProgress?.call(tracks.length);
       continuation = parsed.continuation;
+      isLegacyContinuation = parsed.isLegacy;
     }
 
     return limit == null ? tracks : tracks.take(limit).toList();
@@ -108,6 +130,9 @@ class YtmLibraryClient {
     final candidateTitles = <String>{
       if (item.title.isNotEmpty) normalizeKey(item.title),
       normalizeKey(item.fileName),
+      // Handle untagged "Artist - Song Title.mp3" filenames cleanly
+      if (item.fileName.contains(' - '))
+        normalizeKey(item.fileName.split(' - ').sublist(1).join(' - ')),
       // Also try without stripping leading digits (e.g. "1984.mp3")
       item.title.toLowerCase().replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), ' ').trim(),
     }..remove('');
@@ -172,21 +197,48 @@ class YtmLibraryClient {
   }
 
   /// Exposed for unit testing against real YouTube Music multi-tab responses.
-  static ({List<CloudUploadedTrack> tracks, String? continuation}) parseShelfResponse(
+  static ({List<CloudUploadedTrack> tracks, String? continuation, bool isLegacy}) parseShelfResponse(
     Map<String, Object?> root,
   ) =>
       _parseShelfStatic(root);
 
-  ({List<CloudUploadedTrack> tracks, String? continuation}) _parseShelf(
+  ({List<CloudUploadedTrack> tracks, String? continuation, bool isLegacy}) _parseShelf(
     Map<String, Object?> root,
   ) =>
       _parseShelfStatic(root);
 
-  static ({List<CloudUploadedTrack> tracks, String? continuation}) _parseShelfStatic(
+  static String? _extractModernToken(Object? entry) {
+    final direct = _nav(entry, [
+      'continuationItemRenderer',
+      'continuationEndpoint',
+      'continuationCommand',
+      'token',
+    ]);
+    if (direct is String && direct.isNotEmpty) return direct;
+
+    // Nested commandExecutorCommand form (ytmusicapi continuations.py 2025+)
+    final commands = _asList(_nav(entry, [
+      'continuationItemRenderer',
+      'continuationEndpoint',
+      'commandExecutorCommand',
+      'commands',
+    ]));
+    for (final cmd in commands) {
+      final req = _nav(cmd, ['continuationCommand', 'request']);
+      final tok = _nav(cmd, ['continuationCommand', 'token']);
+      if (req == 'CONTINUATION_REQUEST_TYPE_BROWSE' && tok is String && tok.isNotEmpty) {
+        return tok;
+      }
+    }
+    return null;
+  }
+
+  static ({List<CloudUploadedTrack> tracks, String? continuation, bool isLegacy}) _parseShelfStatic(
     Map<String, Object?> root,
   ) {
     final tracks = <CloudUploadedTrack>[];
     String? nextToken;
+    var isLegacy = false;
 
     Map<String, Object?>? shelf;
     // Initial browse response: YouTube Music puts uploaded songs in tabs[1] (non-premium)
@@ -212,19 +264,7 @@ class YtmLibraryClient {
       if (shelf != null) break;
     }
 
-    // Continuation response (legacy + modern)
-    shelf ??= _nav(root, ['continuationContents', 'musicShelfContinuation'])
-        as Map<String, Object?>?;
-    if (shelf == null) {
-      final contSections = _asList(_nav(root, [
-        'continuationContents',
-        'sectionListContinuation',
-        'contents',
-      ]));
-      shelf = _findMusicShelf(contSections);
-    }
-
-    // Modern `onResponseReceivedActions` continuation format
+    // Modern 2025+ `onResponseReceivedActions` continuation format
     if (shelf == null) {
       final actions = _asList(root['onResponseReceivedActions']);
       for (final action in actions) {
@@ -236,20 +276,27 @@ class YtmLibraryClient {
               final track = _parseUploadedItemStatic(item);
               if (track != null) tracks.add(track);
             }
-            final token = _nav(entry, [
-              'continuationItemRenderer',
-              'continuationEndpoint',
-              'continuationCommand',
-              'token',
-            ]);
-            if (token is String && token.isNotEmpty) nextToken = token;
+            final tok = _extractModernToken(entry);
+            if (tok != null) nextToken = tok;
           }
-          return (tracks: tracks, continuation: nextToken);
+          return (tracks: tracks, continuation: nextToken, isLegacy: false);
         }
       }
     }
 
-    if (shelf == null) return (tracks: tracks, continuation: null);
+    // Legacy continuation response
+    shelf ??= _nav(root, ['continuationContents', 'musicShelfContinuation'])
+        as Map<String, Object?>?;
+    if (shelf == null) {
+      final contSections = _asList(_nav(root, [
+        'continuationContents',
+        'sectionListContinuation',
+        'contents',
+      ]));
+      shelf = _findMusicShelf(contSections);
+    }
+
+    if (shelf == null) return (tracks: tracks, continuation: null, isLegacy: false);
 
     final contents = _asList(shelf['contents']);
     for (final entry in contents) {
@@ -258,14 +305,10 @@ class YtmLibraryClient {
         final track = _parseUploadedItemStatic(item);
         if (track != null) tracks.add(track);
       }
-      final modernToken = _nav(entry, [
-        'continuationItemRenderer',
-        'continuationEndpoint',
-        'continuationCommand',
-        'token',
-      ]);
-      if (modernToken is String && modernToken.isNotEmpty) {
+      final modernToken = _extractModernToken(entry);
+      if (modernToken != null) {
         nextToken = modernToken;
+        isLegacy = false;
       }
     }
 
@@ -275,11 +318,12 @@ class YtmLibraryClient {
         final token = _nav(continuations.first, ['nextContinuationData', 'continuation']);
         if (token is String && token.isNotEmpty) {
           nextToken = token;
+          isLegacy = true;
         }
       }
     }
 
-    return (tracks: tracks, continuation: nextToken);
+    return (tracks: tracks, continuation: nextToken, isLegacy: isLegacy);
   }
 
   static Map<String, Object?>? _findMusicShelf(List<Object?> sections) {

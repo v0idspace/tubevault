@@ -192,6 +192,17 @@ class LocalDb {
     return rows.isNotEmpty;
   }
 
+  /// Fast O(1) pre-scan lookup keys (`fileName|sizeBytes`) for songs previously
+  /// uploaded on this device so they are immediately flagged & deselected before upload!
+  Future<Set<String>> getUploadedFileKeys() async {
+    final db = await database;
+    final rows = await db.query('upload_history', columns: ['file_name', 'size_bytes']);
+    return {
+      for (final r in rows)
+        '${((r['file_name'] as String?) ?? '').toLowerCase()}|${r['size_bytes'] ?? 0}',
+    };
+  }
+
   Future<void> recordUpload({
     required String sha256,
     required String fileName,

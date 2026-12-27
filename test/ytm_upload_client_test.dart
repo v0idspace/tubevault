@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -296,5 +297,133 @@ void main() {
     expect(parsed.tracks.single.title, 'My Uploaded Track');
     expect(parsed.tracks.single.artist, 'Indie Artist');
     expect(parsed.continuation, 'NEXT_PAGE_TOKEN');
+  });
+
+  test('fetchUploadedSongs paginates 2025 continuations without sending browseId on page 2+', () async {
+    var page = 0;
+    final lib = YtmLibraryClient(
+      client: MockClient((req) async {
+        page++;
+        final body = jsonDecode(req.body) as Map<String, Object?>;
+        if (page == 1) {
+          expect(body['browseId'], 'FEmusic_library_privately_owned_tracks');
+          expect(body.containsKey('continuation'), isFalse);
+          return http.Response(
+            jsonEncode({
+              'contents': {
+                'singleColumnBrowseResultsRenderer': {
+                  'tabs': [
+                    {
+                      'tabRenderer': {
+                        'selected': true,
+                        'content': {
+                          'sectionListRenderer': {
+                            'contents': [
+                              {
+                                'musicShelfRenderer': {
+                                  'contents': [
+                                    {
+                                      'musicResponsiveListItemRenderer': {
+                                        'playlistItemData': {'videoId': 'v1'},
+                                        'flexColumns': [
+                                          {
+                                            'musicResponsiveListItemFlexColumnRenderer': {
+                                              'text': {
+                                                'runs': [
+                                                  {'text': 'Song One'}
+                                                ]
+                                              }
+                                            }
+                                          }
+                                        ],
+                                      }
+                                    },
+                                    {
+                                      'continuationItemRenderer': {
+                                        'continuationEndpoint': {
+                                          'commandExecutorCommand': {
+                                            'commands': [
+                                              {
+                                                'continuationCommand': {
+                                                  'request': 'CONTINUATION_REQUEST_TYPE_BROWSE',
+                                                  'token': 'TOK_PAGE_2',
+                                                }
+                                              }
+                                            ]
+                                          }
+                                        }
+                                      }
+                                    },
+                                  ]
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }),
+            200,
+          );
+        }
+
+        // Page 2 MUST send continuation WITHOUT browseId!
+        expect(body.containsKey('browseId'), isFalse);
+        expect(body['continuation'], 'TOK_PAGE_2');
+        return http.Response(
+          jsonEncode({
+            'onResponseReceivedActions': [
+              {
+                'appendContinuationItemsAction': {
+                  'continuationItems': [
+                    {
+                      'musicResponsiveListItemRenderer': {
+                        'playlistItemData': {'videoId': 'v2'},
+                        'flexColumns': [
+                          {
+                            'musicResponsiveListItemFlexColumnRenderer': {
+                              'text': {
+                                'runs': [
+                                  {'text': 'Song Two'}
+                                ]
+                              }
+                            }
+                          }
+                        ],
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }),
+          200,
+        );
+      }),
+    );
+
+    final tracks = await lib.fetchUploadedSongs(testAuth, limit: null);
+    expect(tracks.map((t) => t.title).toList(), ['Song One', 'Song Two']);
+    expect(page, 2);
+  });
+
+  test('matches untagged "Artist - Title.mp3" filenames against cloud title', () {
+    final index = YtmLibraryClient.buildMatchIndex(const [
+      CloudUploadedTrack(
+        entityId: 'e7',
+        videoId: 'v7',
+        title: 'Every Breath You Take',
+        artist: 'The Police • The Very Best of Sting',
+      ),
+    ]);
+    const item = UploadItem(
+      path: '/music/The Police - Every Breath You Take.mp3',
+      fileName: 'The Police - Every Breath You Take.mp3',
+      sizeBytes: 9000,
+    );
+    expect(YtmLibraryClient.matchesCloudIndex(item, index), isTrue);
   });
 }
